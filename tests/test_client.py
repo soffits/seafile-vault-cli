@@ -1264,7 +1264,7 @@ def test_upload_file_path_chunked_resume_complete_verifies_remote_size(tmp_path)
 
 def test_upload_file_path_chunked_resume_complete_missing_resends_final_chunk(tmp_path):
     local = tmp_path / "data.bin"
-    local.write_bytes(b"abcdef")
+    local.write_bytes(b"uvwxyz")
     uploads = []
     file_checks = 0
 
@@ -1287,8 +1287,8 @@ def test_upload_file_path_chunked_resume_complete_missing_resends_final_chunk(tm
     result = _chunked_client(handler, chunk_size=3).upload_file_path(local, "/folder/data.bin", upload_mode="chunked")
     assert result["chunks_sent"] == 1
     assert uploads[0][0] == "bytes 3-5/6"
-    assert b"def" in uploads[0][1]
-    assert b"abc" not in uploads[0][1]
+    assert b"xyz" in uploads[0][1]
+    assert b"uvw" not in uploads[0][1]
 
 
 def test_upload_file_path_chunked_resume_complete_wrong_size_fails_closed(tmp_path):
