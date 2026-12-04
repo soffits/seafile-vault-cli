@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import json
 import os
@@ -837,6 +838,15 @@ def test_mcp_server_registers_read_only_tool_names(monkeypatch):
     assert "seafile_vault_write_text_file" not in server.tools
     assert "seafile_vault_lock_path" not in server.tools
     assert "seafile_vault_unlock_path" not in server.tools
+
+
+def test_mcp_tools_all_carry_a_description():
+    pytest.importorskip("mcp.server.mcpserver")
+    from seafile_vault_cli.mcp_server import build_server
+
+    tools = asyncio.run(build_server().list_tools())
+    assert tools
+    assert [tool.name for tool in tools if not (tool.description or "").strip()] == []
 
 
 def test_mcp_metadata_records_exposes_pagination(monkeypatch):

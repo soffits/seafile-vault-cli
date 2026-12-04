@@ -23,11 +23,13 @@ def build_server() -> Any:
 
     @mcp.tool()
     def seafile_vault_repo_info() -> dict[str, Any]:
+        """Get metadata for the configured token-scoped Seafile library."""
         with _client() as client:
             return client.get_repo_info()
 
     @mcp.tool()
     def seafile_vault_list_directory(path: str = "/") -> Any:
+        """List a directory in the configured Seafile library."""
         with _client() as client:
             return client.list_directory(path)
 
@@ -39,6 +41,7 @@ def build_server() -> Any:
         max_results: int = SEARCH_DEFAULT_MAX_RESULTS,
         case_sensitive: bool = False,
     ) -> dict[str, Any]:
+        """Search one directory recursively with the same safe glob rules as the CLI."""
         with _client() as client:
             base_path = client.validate_vault_path(path)
             if type_filter not in {"file", "dir", None}:
@@ -58,56 +61,67 @@ def build_server() -> Any:
 
     @mcp.tool()
     def seafile_vault_read_text_file(path: str) -> str:
+        """Read a UTF-8 text file, enforcing SEAFILE_MAX_READ_SIZE."""
         with _client() as client:
             return client.read_text_file(path)
 
     @mcp.tool()
     def seafile_vault_get_download_link(path: str) -> str:
+        """Return a same-origin Seafile download link for one file."""
         with _client() as client:
             return client.get_download_link(path)
 
     @mcp.tool()
     def seafile_vault_library_history(page: int = 1, per_page: int = 100) -> Any:
+        """Show library history when SEAFILE_ACCOUNT_TOKEN is configured."""
         with _client() as client:
             return client.library_history(page=page, per_page=per_page)
 
     @mcp.tool()
     def seafile_vault_file_history(path: str, cursor: str | None = None) -> Any:
+        """Show file history when SEAFILE_ACCOUNT_TOKEN is configured."""
         with _client() as client:
             return client.file_history(path, cursor=cursor)
 
     @mcp.tool()
     def seafile_vault_share_links() -> dict[str, Any]:
+        """List current-library public share links when SEAFILE_ACCOUNT_TOKEN is configured."""
         with _client() as client:
             return client.list_share_links()
 
     @mcp.tool()
     def seafile_vault_metadata_views() -> Any:
+        """List metadata views for the configured library."""
         with _client() as client:
             return client.metadata_views_list()
 
     @mcp.tool()
     def seafile_vault_metadata_view(view_id: str) -> Any:
+        """Get one metadata view by ID."""
         with _client() as client:
             return client.metadata_view_get(view_id)
 
     @mcp.tool()
     def seafile_vault_metadata_records(view_id: str, start: int = 0, limit: int = 1000) -> Any:
+        """List metadata records in one view."""
         with _client() as client:
             return client.metadata_records_list(view_id, start=start, limit=limit)
 
     @mcp.tool()
     def seafile_vault_metadata_tags_status() -> dict[str, Any]:
+        """Check whether metadata tags are enabled for the configured library."""
         with _client() as client:
             return client.metadata_tags_status()
 
     @mcp.tool()
     def seafile_vault_metadata_tags(start: int = 0, limit: int = 1000) -> Any:
+        """List metadata tags for the configured library."""
         with _client() as client:
             return client.metadata_tags_list(start=start, limit=limit)
 
     @mcp.tool()
     def seafile_vault_metadata_tag_files(tag_id: str) -> Any:
+        """List files linked to one metadata tag."""
         with _client() as client:
             return client.metadata_tag_files(tag_id)
 
