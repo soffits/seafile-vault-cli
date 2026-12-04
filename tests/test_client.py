@@ -722,7 +722,7 @@ def test_create_directory_parents_rejects_file_collision_read_only_and_root(http
     client, _ = httpx_mock_transport(json_body=[{"name": "a", "type": "file"}], permission_mode=PermissionMode.READ_WRITE)
     with pytest.raises(SeafileVaultError, match="not a directory"):
         client.create_directory("/a/b", parents=True)
-    read_only, _ = httpx_mock_transport(json_body=[] , permission_mode=PermissionMode.READ_ONLY)
+    read_only, _ = httpx_mock_transport(json_body=[], permission_mode=PermissionMode.READ_ONLY)
     with pytest.raises(PermissionModeError):
         read_only.create_directory("/a", parents=True)
     with pytest.raises(PathSecurityError):
@@ -1715,8 +1715,8 @@ def test_upload_file_path_direct_ip_uses_curl_config_without_secret_argv(tmp_pat
     assert "super-secret-token" not in " ".join(captured["argv"])
     assert 'resolve = "seafile.example.com:443:203.0.113.10"' in captured["input"]
     assert f'url = "{upload_link}"' in captured["input"]
-    assert "max-time = \"99\"" in captured["input"]
-    assert "connect-timeout = \"30.0\"" in captured["input"]
+    assert 'max-time = "99"' in captured["input"]
+    assert 'connect-timeout = "30.0"' in captured["input"]
     assert "file=@/proc/self/fd/" in captured["input"]
     assert 'filename=\\"remote.txt\\"' in captured["input"]
     assert len(captured["pass_fds"]) == 1

@@ -203,7 +203,10 @@ def test_share_create_and_revoke_require_read_write_but_list_is_read_only():
         if request.url.path == "/api/v2.1/via-repo-token/repo-info/":
             return httpx.Response(200, json={"repo_id": TEST_REPO_ID})
         if request.url.path == "/api/v2.1/share-links/":
-            return httpx.Response(200, json={"share_links": [{"repo_id": TEST_REPO_ID, "token": "keep-token", "link": "https://seafile.example.com/d/public"}]})
+            return httpx.Response(
+                200,
+                json={"share_links": [{"repo_id": TEST_REPO_ID, "token": "keep-token", "link": "https://seafile.example.com/d/public"}]},
+            )
         return httpx.Response(200, json={"success": True})
 
     read_only = _client(handler, permission_mode=PermissionMode.READ_ONLY)

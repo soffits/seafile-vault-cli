@@ -12,7 +12,6 @@ def _isoformat_utc(timestamp: int) -> str:
 
 @dataclass(frozen=True)
 class RepoTokenBackend:
-
     server_url: str
     token: str
     path_key = "path"
@@ -53,7 +52,6 @@ class RepoTokenBackend:
 
 @dataclass(frozen=True)
 class AccountTokenBackend:
-
     server_url: str
     token: str
     repo_id: str

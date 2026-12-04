@@ -455,8 +455,7 @@ def _unlock_file_lifecycle(
     if not tracked:
         if not force_untracked:
             raise LockRegistryError(
-                "no local lock record exists for this path; refusing to unlock a possibly foreign lock "
-                "without --force-untracked --confirm"
+                "no local lock record exists for this path; refusing to unlock a possibly foreign lock without --force-untracked --confirm"
             )
         if not confirmed:
             raise ConfigError("--force-untracked requires --confirm")

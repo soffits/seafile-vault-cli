@@ -514,7 +514,6 @@ class Config:
 
 
 class SeafileVaultClient:
-
     def __init__(
         self,
         server_url: str,
@@ -2064,8 +2063,7 @@ class SeafileVaultClient:
                 "max-time = " + _curl_config_quote(_format_curl_number(self.upload_timeout)),
                 "request = " + _curl_config_quote("POST"),
                 "url = " + _curl_config_quote(upload_link),
-                "resolve = "
-                + _curl_config_quote(f"{_curl_resolve_part(parsed.hostname or '')}:{port}:{_curl_resolve_part(direct_ip)}"),
+                "resolve = " + _curl_config_quote(f"{_curl_resolve_part(parsed.hostname or '')}:{port}:{_curl_resolve_part(direct_ip)}"),
                 "form = " + _curl_config_quote(f"parent_dir={parent}"),
                 "form = " + _curl_config_quote(f"replace={'1' if overwrite else '0'}"),
                 "form = " + _curl_config_quote(f"file=@{fd_path};filename={_curl_form_filename_quote(name)}"),

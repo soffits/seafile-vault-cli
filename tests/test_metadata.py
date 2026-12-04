@@ -63,9 +63,9 @@ def test_metadata_write_payloads_require_read_write_and_exact_routes():
     assert client.metadata_views_update({"view_id": "view_1", "view_data": {"name": "V2"}}) == {"success": True}
     assert client.metadata_views_delete({"view_id": "view_1"}) == {"success": True}
     assert client.metadata_views_duplicate({"view_id": "view_1"}) == {"success": True}
-    assert client.metadata_views_move(
-        {"source_view_id": "view_1", "target_view_id": "view_2", "is_above_folder": False}
-    ) == {"success": True}
+    assert client.metadata_views_move({"source_view_id": "view_1", "target_view_id": "view_2", "is_above_folder": False}) == {
+        "success": True
+    }
     assert client.metadata_tags_enable(lang="en") == {"success": True}
     assert client.metadata_tags_disable() == {"success": True}
     assert client.metadata_tags_create({"tags_data": [{"name": "A"}]}) == {"success": True}

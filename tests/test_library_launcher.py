@@ -104,9 +104,7 @@ def test_library_launcher_accepts_download_limit_in_profile(tmp_path, monkeypatc
     config_dir.mkdir(mode=0o700)
     _write_profile(
         config_dir / "docs.env",
-        "SEAFILE_SERVER_URL=https://seafile.example.com\n"
-        "SEAFILE_REPO_TOKEN=secret-token\n"
-        "SEAFILE_MAX_DOWNLOAD_SIZE=2097152\n",
+        "SEAFILE_SERVER_URL=https://seafile.example.com\nSEAFILE_REPO_TOKEN=secret-token\nSEAFILE_MAX_DOWNLOAD_SIZE=2097152\n",
     )
     seen = []
 
