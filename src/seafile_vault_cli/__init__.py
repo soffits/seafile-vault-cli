@@ -1,5 +1,3 @@
-"""Seafile Vault CLI public Python API."""
-
 from .client import (
     Config,
     ConfigError,

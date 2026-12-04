@@ -20,7 +20,7 @@ _REPO_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-f
 
 
 class LockRegistryError(RuntimeError):
-    """Local lock registry data could not be safely read or written."""
+    pass
 
 
 @dataclass(frozen=True)

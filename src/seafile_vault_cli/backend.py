@@ -1,10 +1,3 @@
-"""Seafile API dialects: the repo-token API and the regular account-token user API.
-
-Both expose the same library operations with nearly identical bodies, so the client speaks one
-vocabulary (the repo-token route names) and a backend translates routes, query parameter names,
-request bodies, and the few response shapes that differ.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -19,7 +12,6 @@ def _isoformat_utc(timestamp: int) -> str:
 
 @dataclass(frozen=True)
 class RepoTokenBackend:
-    """/api/v2.1/via-repo-token/ with a per-library repo token."""
 
     server_url: str
     token: str
@@ -61,7 +53,6 @@ class RepoTokenBackend:
 
 @dataclass(frozen=True)
 class AccountTokenBackend:
-    """The regular user API (/api/v2.1/repos/<id>/..., /api2/repos/<id>/...) with an account token."""
 
     server_url: str
     token: str
@@ -122,7 +113,6 @@ class AccountTokenBackend:
         return {key: data[key] for key in keys if key in data}
 
     def normalize_listing(self, data: Any) -> Any:
-        """Give directory entries the repo-token API shape: ISO modification times."""
         entries = data.get("dirent_list") if isinstance(data, dict) else None
         if not isinstance(entries, list):
             return data

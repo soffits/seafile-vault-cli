@@ -72,43 +72,43 @@ _CHUNK_SIZE_UNITS = {
 
 
 class SeafileVaultError(RuntimeError):
-    """Base error for Seafile Vault CLI."""
+    pass
 
 
 class ConfigError(SeafileVaultError):
-    """Configuration is missing or invalid."""
+    pass
 
 
 class CapabilityError(SeafileVaultError):
-    """The active token set cannot perform a requested optional capability."""
+    pass
 
 
 class PermissionModeError(SeafileVaultError, PermissionError):
-    """A write operation was attempted while permission mode is read-only."""
+    pass
 
 
 class PathSecurityError(SeafileVaultError, ValueError):
-    """Path is outside the allowed vault path model."""
+    pass
 
 
 class LinkSecurityError(SeafileVaultError, ValueError):
-    """A Seafile-returned URL failed safety validation."""
+    pass
 
 
 class SizeLimitError(SeafileVaultError, ValueError):
-    """Operation exceeds configured size limits."""
+    pass
 
 
 class LocalFileError(SeafileVaultError, ValueError):
-    """Local upload source is invalid."""
+    pass
 
 
 class RemoteNotFoundError(SeafileVaultError, FileNotFoundError):
-    """Remote path was not found."""
+    pass
 
 
 class LockNotActiveError(SeafileVaultError):
-    """Server reported that the requested file is not currently locked."""
+    pass
 
 
 class PermissionMode(StrEnum):
@@ -514,7 +514,6 @@ class Config:
 
 
 class SeafileVaultClient:
-    """Client for one Seafile library, through a repo token or through an account token plus library id."""
 
     def __init__(
         self,
