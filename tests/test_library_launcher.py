@@ -119,6 +119,44 @@ def test_library_launcher_accepts_download_limit_in_profile(tmp_path, monkeypatc
     assert seen == ["2097152"]
 
 
+def test_library_launcher_accepts_connect_addresses_in_profile_and_environment(tmp_path, monkeypatch):
+    from seafile_vault_cli import library_launcher
+
+    config_dir = tmp_path / "libraries"
+    config_dir.mkdir(mode=0o700)
+    base = "SEAFILE_SERVER_URL=https://seafile.example.com\nSEAFILE_REPO_TOKEN=secret-token\n"
+    _write_profile(config_dir / "docs.env", base + "SEAFILE_CONNECT_ADDRESSES=100.64.0.10,100.64.0.11\n")
+    _write_profile(config_dir / "plain.env", base)
+    seen = []
+
+    def fake_main(argv):
+        seen.append(os.environ.get("SEAFILE_CONNECT_ADDRESSES"))
+        return 0
+
+    monkeypatch.setenv("SEAFILE_LIBRARY_CONFIG_DIR", str(config_dir))
+    monkeypatch.setenv("SEAFILE_CONNECT_ADDRESSES", "100.64.0.99")
+    monkeypatch.setattr(library_launcher.cli, "main", fake_main)
+
+    assert library_launcher.main(["docs", "repo-info"]) == 0
+    assert library_launcher.main(["plain", "repo-info"]) == 0
+    assert seen == ["100.64.0.10,100.64.0.11", "100.64.0.99"]
+
+
+def test_library_launcher_rejects_the_removed_direct_ip_key(tmp_path, monkeypatch, capsys):
+    from seafile_vault_cli import library_launcher
+
+    config_dir = tmp_path / "libraries"
+    config_dir.mkdir(mode=0o700)
+    _write_profile(
+        config_dir / "docs.env",
+        "SEAFILE_SERVER_URL=https://seafile.example.com\nSEAFILE_REPO_TOKEN=secret-token\nSEAFILE_UPLOAD_DIRECT_IP=100.64.0.10\n",
+    )
+    monkeypatch.setenv("SEAFILE_LIBRARY_CONFIG_DIR", str(config_dir))
+
+    assert library_launcher.main(["docs", "repo-info"]) == 3
+    assert "unsupported key" in capsys.readouterr().err
+
+
 def test_library_launcher_only_inherits_documented_optional_seafile_env(tmp_path, monkeypatch):
     from seafile_vault_cli import library_launcher
 

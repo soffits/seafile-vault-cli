@@ -16,7 +16,7 @@ def test_config_from_env_defaults_to_read_only_and_parses_limits(monkeypatch):
         "SEAFILE_MAX_WRITE_SIZE",
         "SEAFILE_UPLOAD_TIMEOUT",
         "SEAFILE_UPLOAD_CHUNK_SIZE",
-        "SEAFILE_UPLOAD_DIRECT_IP",
+        "SEAFILE_CONNECT_ADDRESSES",
     ]:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("SEAFILE_REQUEST_TIMEOUT", "12.5")
@@ -53,22 +53,45 @@ def test_config_from_env_accepts_arbitrarily_large_download_limit(monkeypatch):
     assert cfg.max_download_size == huge_limit
 
 
-def test_config_from_env_parses_read_write_and_direct_ip(monkeypatch):
+def test_config_from_env_parses_read_write(monkeypatch):
     monkeypatch.setenv("SEAFILE_SERVER_URL", "https://seafile.example.com")
     monkeypatch.setenv("SEAFILE_REPO_TOKEN", "super-secret-token")
     monkeypatch.setenv("SEAFILE_PERMISSION_MODE", "read_write")
-    monkeypatch.setenv("SEAFILE_UPLOAD_DIRECT_IP", "203.0.113.10")
     cfg = Config.from_env()
     assert cfg.permission_mode == "read_write"
-    assert cfg.upload_direct_ip == "203.0.113.10"
+    assert cfg.connect_addresses == ()
 
 
-def test_config_from_env_canonicalizes_ipv6_direct_ip(monkeypatch):
+def test_config_from_env_parses_connect_addresses(monkeypatch):
     monkeypatch.setenv("SEAFILE_SERVER_URL", "https://seafile.example.com")
     monkeypatch.setenv("SEAFILE_REPO_TOKEN", "super-secret-token")
-    monkeypatch.setenv("SEAFILE_UPLOAD_DIRECT_IP", "2001:0db8:0000:0000:0000:0000:0000:0001")
+    monkeypatch.setenv("SEAFILE_CONNECT_ADDRESSES", "100.64.0.10, 2001:0db8:0000:0000:0000:0000:0000:0001 100.64.0.10")
     cfg = Config.from_env()
-    assert cfg.upload_direct_ip == "2001:db8::1"
+    assert cfg.connect_addresses == ("100.64.0.10", "2001:db8::1")
+
+
+@pytest.mark.parametrize("raw", ["not-an-ip", "100.64.0.10,seafile.example.com", "0.0.0.0", "::", "224.0.0.1", "fe80::1%eth0"])
+def test_config_from_env_rejects_bad_connect_addresses(monkeypatch, raw):
+    monkeypatch.setenv("SEAFILE_SERVER_URL", "https://seafile.example.com")
+    monkeypatch.setenv("SEAFILE_REPO_TOKEN", "super-secret-token")
+    monkeypatch.setenv("SEAFILE_CONNECT_ADDRESSES", raw)
+    with pytest.raises(ConfigError, match="SEAFILE_CONNECT_ADDRESSES"):
+        Config.from_env()
+
+
+def test_config_from_env_limits_connect_address_count(monkeypatch):
+    monkeypatch.setenv("SEAFILE_SERVER_URL", "https://seafile.example.com")
+    monkeypatch.setenv("SEAFILE_REPO_TOKEN", "super-secret-token")
+    monkeypatch.setenv("SEAFILE_CONNECT_ADDRESSES", ",".join(f"100.64.0.{n}" for n in range(1, 10)))
+    with pytest.raises(ConfigError, match="at most"):
+        Config.from_env()
+
+
+def test_blank_connect_addresses_mean_unset(monkeypatch):
+    monkeypatch.setenv("SEAFILE_SERVER_URL", "https://seafile.example.com")
+    monkeypatch.setenv("SEAFILE_REPO_TOKEN", "super-secret-token")
+    monkeypatch.setenv("SEAFILE_CONNECT_ADDRESSES", "  ")
+    assert Config.from_env().connect_addresses == ()
 
 
 def test_config_from_env_parses_upload_timeout(monkeypatch):
@@ -224,7 +247,7 @@ def test_same_origin_comparison_normalizes_default_ports():
         {"upload_chunk_size": 90_000_001},
         {"upload_chunk_size": "64MiB"},
         {"permission_mode": "invalid"},
-        {"upload_direct_ip": "not-an-ip"},
+        {"connect_addresses": "not-an-ip"},
     ],
 )
 def test_client_constructor_arguments_fail_closed(kwargs):
@@ -244,7 +267,7 @@ def test_config_preserves_pre_0_4_1_positional_field_order():
         4.0,
         5.0,
         6,
-        None,
+        (),
     )
 
     assert cfg.max_read_size == 2
@@ -252,7 +275,7 @@ def test_config_preserves_pre_0_4_1_positional_field_order():
     assert cfg.request_timeout == 4.0
     assert cfg.upload_timeout == 5.0
     assert cfg.upload_chunk_size == 6
-    assert cfg.upload_direct_ip is None
+    assert cfg.connect_addresses == ()
     assert cfg.max_download_size is None
 
 

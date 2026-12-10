@@ -28,6 +28,7 @@ from .client import (
     validate_share_expire_days,
     validate_thumbnail_size,
 )
+from .connect_override import enable_notes
 from .lock_policy import DEFAULT_LOCK_EXPIRES_SECONDS, validate_lock_expiry_seconds
 from .lock_registry import LibraryIdentity, LockRecord, LockRegistry, LockRegistryError, build_library_identity
 from .metadata import add_metadata_parser, handle_metadata_command
@@ -58,6 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Secure, non-interactive CLI for one Seafile library through a scoped repo token.",
     )
     parser.add_argument("--version", action="version", version=f"Seafile Vault CLI {__version__}")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Print connection route notes to stderr")
     sub = parser.add_subparsers(dest="command", required=True, parser_class=JsonArgumentParser)
 
     p_list = sub.add_parser("list", help="List a vault directory")
@@ -115,7 +117,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_upload.add_argument("local_file", metavar="LOCAL_FILE")
     p_upload.add_argument("remote_path", metavar="REMOTE_PATH")
     p_upload.add_argument("--overwrite", action="store_true", help="Replace an existing remote file")
-    p_upload.add_argument("--direct-ip", help="Connect upload requests to this origin IP while preserving upload-link host/TLS")
     mode = p_upload.add_mutually_exclusive_group()
     mode.add_argument("--chunked", action="store_true", help="Force native Seafile multi-request chunked/resumable upload")
     mode.add_argument("--single-request", action="store_true", help="Force the existing single multipart upload request")
@@ -528,6 +529,8 @@ def _list_lock_lifecycle(client: SeafileVaultClient, *, prune: bool, registry: L
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.verbose:
+        enable_notes(sys.stderr)
     try:
         with SeafileVaultClient.from_env() as client:
             if args.command == "list":
@@ -583,7 +586,6 @@ def main(argv: list[str] | None = None) -> int:
                     args.local_file,
                     args.remote_path,
                     overwrite=args.overwrite,
-                    direct_ip=args.direct_ip,
                     upload_mode=upload_mode,
                     chunk_size=args.chunk_size,
                     resume=not args.no_resume,

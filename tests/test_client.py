@@ -2,7 +2,6 @@ import base64
 import json
 import os
 import stat
-import subprocess
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -845,7 +844,7 @@ def test_upload_file_path_default_non_overwrite(tmp_path):
     assert result["remote_name"] == "remote.txt"
     assert result["size"] == 5
     assert "local_path" not in result
-    assert "direct_ip" not in result
+    assert "direct_origin" not in result
     assert result["upload_mode"] == "single"
     assert len(requests) == 2
 
@@ -1536,16 +1535,6 @@ def test_upload_file_path_chunked_resume_invalid_json_raises(tmp_path):
         _chunked_client(handler, chunk_size=3).upload_file_path(local, "/folder/data.bin", upload_mode="chunked")
 
 
-def test_upload_file_path_chunked_direct_combination_rejected_before_network(tmp_path):
-    local = tmp_path / "data.bin"
-    local.write_bytes(b"abc")
-    requests = []
-    client = _chunked_client(lambda request: requests.append(request) or httpx.Response(500))
-    with pytest.raises(ConfigError):
-        client.upload_file_path(local, "/folder/data.bin", upload_mode="chunked", direct_ip="203.0.113.10")
-    assert requests == []
-
-
 def test_empty_file_auto_uses_single_request(tmp_path):
     local = tmp_path / "empty.bin"
     local.write_bytes(b"")
@@ -1674,124 +1663,6 @@ def test_upload_file_path_rejects_final_symlink(tmp_path):
     client = SeafileVaultClient("https://seafile.example.com", "super-secret-token", permission_mode=PermissionMode.READ_WRITE)
     with pytest.raises(LocalFileError):
         client.upload_file_path(link, "/folder/link.txt")
-
-
-def test_upload_file_path_direct_ip_validation(tmp_path):
-    local = tmp_path / "local.txt"
-    local.write_text("hello", encoding="utf-8")
-    client = SeafileVaultClient("https://seafile.example.com", "super-secret-token", permission_mode=PermissionMode.READ_WRITE)
-    with pytest.raises(ConfigError):
-        client.upload_file_path(local, "/folder/local.txt", direct_ip="not-an-ip")
-
-
-def test_upload_file_path_direct_ip_uses_curl_config_without_secret_argv(tmp_path, monkeypatch):
-    local = tmp_path / "local.txt"
-    local.write_text("hello", encoding="utf-8")
-    upload_link = "https://seafile.example.com/upload-api/secret-upload-token?sig=secret"
-    captured = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/v2.1/via-repo-token/upload-link/"
-        return httpx.Response(200, json=upload_link)
-
-    def fake_run(argv, **kwargs):
-        captured["argv"] = argv
-        captured["input"] = kwargs["input"]
-        captured["pass_fds"] = kwargs["pass_fds"]
-        captured["timeout"] = kwargs["timeout"]
-        return subprocess.CompletedProcess(argv, 0, stdout='[{"name":"local.txt"}]\n200', stderr="")
-
-    monkeypatch.setattr("seafile_vault_cli.client.subprocess.run", fake_run)
-    client = SeafileVaultClient(
-        "https://seafile.example.com",
-        "super-secret-token",
-        permission_mode=PermissionMode.READ_WRITE,
-        upload_timeout=99,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
-    )
-    result = client.upload_file_path(local, "/folder/remote.txt", direct_ip="203.0.113.10")
-    assert result["direct_origin"] is True
-    assert upload_link not in captured["argv"]
-    assert "super-secret-token" not in " ".join(captured["argv"])
-    assert 'resolve = "seafile.example.com:443:203.0.113.10"' in captured["input"]
-    assert f'url = "{upload_link}"' in captured["input"]
-    assert 'max-time = "99"' in captured["input"]
-    assert 'connect-timeout = "30.0"' in captured["input"]
-    assert "file=@/proc/self/fd/" in captured["input"]
-    assert 'filename=\\"remote.txt\\"' in captured["input"]
-    assert len(captured["pass_fds"]) == 1
-    assert captured["timeout"] == 104
-
-
-def test_upload_file_path_direct_quotes_curl_filename_modifiers(tmp_path, monkeypatch):
-    local = tmp_path / "local.txt"
-    local.write_text("hello", encoding="utf-8")
-    captured = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json="https://seafile.example.com/upload-api/token")
-
-    def fake_run(argv, **kwargs):
-        captured["input"] = kwargs["input"]
-        return subprocess.CompletedProcess(argv, 0, stdout='[{"name":"ok"}]\n200', stderr="")
-
-    monkeypatch.setattr("seafile_vault_cli.client.subprocess.run", fake_run)
-    client = SeafileVaultClient(
-        "https://seafile.example.com",
-        "super-secret-token",
-        permission_mode=PermissionMode.READ_WRITE,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
-    )
-    client.upload_file_path(local, '/folder/semi;comma,quote"slash\\.txt', direct_ip="203.0.113.10")
-    assert 'filename=\\"semi;comma,quote\\\\\\"slash\\\\\\\\.txt\\"' in captured["input"]
-    assert ";type=" not in captured["input"]
-
-
-def test_upload_file_path_direct_ipv6_resolve_entry(tmp_path, monkeypatch):
-    local = tmp_path / "local.txt"
-    local.write_text("hello", encoding="utf-8")
-    captured = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json="https://seafile.example.com/upload-api/token")
-
-    def fake_run(argv, **kwargs):
-        captured["input"] = kwargs["input"]
-        return subprocess.CompletedProcess(argv, 0, stdout='[{"name":"ok"}]\n200', stderr="")
-
-    monkeypatch.setattr("seafile_vault_cli.client.subprocess.run", fake_run)
-    client = SeafileVaultClient(
-        "https://seafile.example.com",
-        "super-secret-token",
-        permission_mode=PermissionMode.READ_WRITE,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
-    )
-    client.upload_file_path(local, "/folder/remote.txt", direct_ip="2001:db8::1")
-    assert 'resolve = "seafile.example.com:443:[2001:db8::1]"' in captured["input"]
-
-
-def test_upload_file_path_direct_error_redacts_token_url(tmp_path, monkeypatch):
-    local = tmp_path / "local.txt"
-    local.write_text("hello", encoding="utf-8")
-    upload_link = "https://seafile.example.com/upload-api/secret-upload-token"
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=upload_link)
-
-    def fake_run(argv, **kwargs):
-        return subprocess.CompletedProcess(argv, 22, stdout=f"failed {upload_link}\n500", stderr=f"curl saw {upload_link}")
-
-    monkeypatch.setattr("seafile_vault_cli.client.subprocess.run", fake_run)
-    client = SeafileVaultClient(
-        "https://seafile.example.com",
-        "super-secret-token",
-        permission_mode=PermissionMode.READ_WRITE,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
-    )
-    with pytest.raises(Exception) as exc:
-        client.upload_file_path(local, "/folder/remote.txt", direct_ip="203.0.113.10")
-    assert upload_link not in str(exc.value)
-    assert "secret-upload-token" not in str(exc.value)
 
 
 def test_upload_link_must_match_configured_origin(tmp_path):

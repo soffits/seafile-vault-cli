@@ -111,8 +111,10 @@ export SEAFILE_MAX_WRITE_SIZE=10485760
 export SEAFILE_REQUEST_TIMEOUT=30
 export SEAFILE_UPLOAD_TIMEOUT=3600
 export SEAFILE_UPLOAD_CHUNK_SIZE=64MiB
-export SEAFILE_UPLOAD_DIRECT_IP="203.0.113.10"
+export SEAFILE_CONNECT_ADDRESSES="100.64.0.10"
 ```
+
+`SEAFILE_CONNECT_ADDRESSES` (comma-separated IP addresses) makes every request to the server host, including its download and upload links, connect to those addresses while the URL, TLS server name and certificate check stay on the real hostname. An address that does not answer is skipped and the public route is used; `seafile-vault -v ...` prints a note about it to stderr. A TLS failure on an address that answers is an error, not a fallback.
 
 Disk downloads are streamed and have no size limit unless `SEAFILE_MAX_DOWNLOAD_SIZE` is set. `SEAFILE_MAX_READ_SIZE` only limits operations that assemble the complete result in memory, such as text, bytes, and base64 reads.
 
@@ -164,7 +166,7 @@ SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./large.zip /exports/lar
 SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./large.zip /exports/large.zip --chunk-size 64MiB
 ```
 
-The remote path must include the target filename. The CLI opens the local file once with symlink-safe flags, verifies a regular descriptor, checks size before network use, and streams from that descriptor. Native chunked upload is the preferred solution for large files and proxy body limits. Direct-origin upload is optional and should be used only after routing, TLS, firewall, and server limits are validated.
+The remote path must include the target filename. The CLI opens the local file once with symlink-safe flags, verifies a regular descriptor, checks size before network use, and streams from that descriptor. Native chunked upload is the preferred solution for large files and proxy body limits.
 
 ## History, Restore, Shares, And Thumbnails
 

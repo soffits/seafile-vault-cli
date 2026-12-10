@@ -70,8 +70,10 @@ export SEAFILE_MAX_WRITE_SIZE=10485760
 export SEAFILE_REQUEST_TIMEOUT=30
 export SEAFILE_UPLOAD_TIMEOUT=3600
 export SEAFILE_UPLOAD_CHUNK_SIZE=64MiB
-export SEAFILE_UPLOAD_DIRECT_IP="203.0.113.10"
+export SEAFILE_CONNECT_ADDRESSES="100.64.0.10"
 ```
+
+`SEAFILE_CONNECT_ADDRESSES` takes one or more comma-separated IP addresses and connects to them instead of resolving the server hostname, for every request to the `SEAFILE_SERVER_URL` host and port, including the download and upload links the API returns on that host. The URL, `Host` header, TLS server name and certificate check keep using the real hostname, so the address must serve a valid certificate for it. This suits a private or direct route that is faster than the public one, for example a VPN address next to a proxied public hostname. An address that does not answer within three seconds is skipped for that run (retried after 60 seconds in a long-lived process) and the next address, then the normal public route, is used. The fallback is silent; add `-v` or `--verbose` (`seafile-vault -v download ...`) to print a note to stderr. If an address answers but fails TLS, the request fails instead of falling back. Setting it makes the client ignore HTTP proxy environment variables.
 
 `download` streams directly to a mode-`0600` temporary file and has no file-size limit by default. Set `SEAFILE_MAX_DOWNLOAD_SIZE` only when an operator needs an explicit on-disk download cap. `SEAFILE_MAX_READ_SIZE` remains the in-memory limit for text, bytes, and base64 reads.
 
@@ -88,7 +90,7 @@ seafile-library docs search / --name '*.md'
 seafile-library docs metadata views list
 ```
 
-A profile named `docs` maps only to `docs.env`. Profile files are strict UTF-8 `KEY=VALUE` files, without shell evaluation. The launcher rejects traversal, control characters, symlinks, unsupported keys, duplicate keys, malformed lines, NUL bytes, insecure directory permissions, and env files readable or writable by group/other users. Supported Seafile keys are `SEAFILE_SERVER_URL`, `SEAFILE_REPO_TOKEN`, `SEAFILE_REPO_ID`, `SEAFILE_ACCOUNT_TOKEN`, `SEAFILE_ACCOUNT_TOKEN_FILE`, `SEAFILE_PERMISSION_MODE`, size/time limits, chunk settings, and direct-origin upload IP.
+A profile named `docs` maps only to `docs.env`. Profile files are strict UTF-8 `KEY=VALUE` files, without shell evaluation. The launcher rejects traversal, control characters, symlinks, unsupported keys, duplicate keys, malformed lines, NUL bytes, insecure directory permissions, and env files readable or writable by group/other users. Supported Seafile keys are `SEAFILE_SERVER_URL`, `SEAFILE_REPO_TOKEN`, `SEAFILE_REPO_ID`, `SEAFILE_ACCOUNT_TOKEN`, `SEAFILE_ACCOUNT_TOKEN_FILE`, `SEAFILE_PERMISSION_MODE`, size/time limits, chunk settings, and connect addresses.
 
 ## Commands
 
@@ -127,7 +129,7 @@ SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./large.zip /exports/lar
 SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./large.zip /exports/large.zip --chunk-size 64MiB
 ```
 
-The upload path must include the target filename. Uploads open the local source once with symlink-safe flags, verify a regular file descriptor, check `SEAFILE_MAX_WRITE_SIZE`, and stream from that descriptor. Native chunked upload bounds each multipart request below `100000000` bytes and verifies final file size before reporting success. Direct-origin upload is optional and environment-specific; use it only after validating routing, TLS, firewall, and server limits.
+The upload path must include the target filename. Uploads open the local source once with symlink-safe flags, verify a regular file descriptor, check `SEAFILE_MAX_WRITE_SIZE`, and stream from that descriptor. Native chunked upload bounds each multipart request below `100000000` bytes and verifies final file size before reporting success.
 
 ## Locks
 

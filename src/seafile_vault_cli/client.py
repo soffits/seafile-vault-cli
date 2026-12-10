@@ -8,8 +8,8 @@ import os
 import re
 import secrets
 import stat
-import subprocess
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -19,6 +19,7 @@ from urllib.parse import quote, urljoin, urlparse
 import httpx
 
 from .backend import AccountTokenBackend, Backend, RepoTokenBackend
+from .connect_override import ConnectOverrideTransport
 from .lock_policy import validate_lock_expiry_seconds
 
 DEFAULT_MAX_READ_SIZE = 1024 * 1024
@@ -31,6 +32,7 @@ MAX_UPLOAD_CHUNK_SIZE = 90_000_000
 MAX_MULTIPART_REQUEST_BODY_SIZE = 100_000_000
 CHUNK_READ_SIZE = 1024 * 1024
 MAX_CHUNK_ATTEMPTS = 3
+MAX_CONNECT_ADDRESSES = 8
 FINAL_VERIFY_ATTEMPTS = 3
 DEFAULT_SHARE_EXPIRE_DAYS = 7
 MAX_SHARE_EXPIRE_DAYS = 30
@@ -167,10 +169,6 @@ def _strip_sensitive_metadata(value: Any) -> Any:
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     return None
-
-
-def _curl_config_quote(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
 
 
 def _parse_int_env(name: str, default: int) -> int:
@@ -322,15 +320,25 @@ def _parse_permission_mode(raw: str | None) -> PermissionMode:
         raise ConfigError("SEAFILE_PERMISSION_MODE must be read_only or read_write") from exc
 
 
-def _parse_direct_ip(raw: str | None) -> str | None:
-    value = (raw or "").strip()
-    if not value:
-        return None
-    try:
-        ip = ipaddress.ip_address(value)
-    except ValueError as exc:
-        raise ConfigError("SEAFILE_UPLOAD_DIRECT_IP must be a valid IP address") from exc
-    return str(ip)
+def _parse_connect_addresses(raw: str | Sequence[str] | None) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    tokens = re.split(r"[,\s]+", raw.strip()) if isinstance(raw, str) else [str(item).strip() for item in raw]
+    addresses: list[str] = []
+    for token in tokens:
+        if not token:
+            continue
+        try:
+            ip = ipaddress.ip_address(token)
+        except ValueError as exc:
+            raise ConfigError("SEAFILE_CONNECT_ADDRESSES must be a comma-separated list of IP addresses") from exc
+        if ip.is_unspecified or ip.is_multicast or getattr(ip, "scope_id", None):
+            raise ConfigError("SEAFILE_CONNECT_ADDRESSES must contain only unicast IP addresses without a scope id")
+        if str(ip) not in addresses:
+            addresses.append(str(ip))
+    if len(addresses) > MAX_CONNECT_ADDRESSES:
+        raise ConfigError(f"SEAFILE_CONNECT_ADDRESSES must list at most {MAX_CONNECT_ADDRESSES} addresses")
+    return tuple(addresses)
 
 
 def _validate_positive_int(name: str, value: int) -> int:
@@ -413,10 +421,6 @@ def _origin_port(parsed: Any) -> int | None:
     return parsed.port or _default_port(parsed.scheme)
 
 
-def _curl_form_filename_quote(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
 def _content_disposition_filename(value: str) -> str:
     safe = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     encoded = "".join(chr(byte) if byte in safe else f"%{byte:02X}" for byte in value.encode("utf-8"))
@@ -434,14 +438,6 @@ def _multipart_disposition(name: str, filename: str | None = None) -> bytes:
         quoted_filename = filename.replace("\\", "\\\\").replace('"', '\\"')
         disposition += f'; filename="{quoted_filename}"'
     return disposition.encode("utf-8")
-
-
-def _curl_resolve_part(value: str) -> str:
-    return f"[{value}]" if ":" in value and not value.startswith("[") else value
-
-
-def _format_curl_number(value: float) -> str:
-    return f"{value:g}"
 
 
 def _validated_server_url(raw: str) -> str:
@@ -477,7 +473,7 @@ class Config:
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT
     upload_timeout: float = DEFAULT_UPLOAD_TIMEOUT
     upload_chunk_size: int = DEFAULT_UPLOAD_CHUNK_SIZE
-    upload_direct_ip: str | None = None
+    connect_addresses: tuple[str, ...] = ()
     max_download_size: int | None = DEFAULT_MAX_DOWNLOAD_SIZE
     repo_id: str | None = None
 
@@ -509,7 +505,7 @@ class Config:
             request_timeout=_parse_float_env("SEAFILE_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT),
             upload_timeout=_parse_float_env("SEAFILE_UPLOAD_TIMEOUT", DEFAULT_UPLOAD_TIMEOUT),
             upload_chunk_size=_parse_chunk_size_env("SEAFILE_UPLOAD_CHUNK_SIZE", DEFAULT_UPLOAD_CHUNK_SIZE),
-            upload_direct_ip=_parse_direct_ip(os.environ.get("SEAFILE_UPLOAD_DIRECT_IP")),
+            connect_addresses=_parse_connect_addresses(os.environ.get("SEAFILE_CONNECT_ADDRESSES")),
         )
 
 
@@ -528,7 +524,7 @@ class SeafileVaultClient:
         timeout: float = DEFAULT_REQUEST_TIMEOUT,
         upload_timeout: float = DEFAULT_UPLOAD_TIMEOUT,
         upload_chunk_size: int = DEFAULT_UPLOAD_CHUNK_SIZE,
-        upload_direct_ip: str | None = None,
+        connect_addresses: str | Sequence[str] | None = None,
         http_client: httpx.Client | None = None,
     ) -> None:
         self.server_url = _validated_server_url(server_url)
@@ -556,9 +552,14 @@ class SeafileVaultClient:
         timeout = _validate_positive_float("timeout", timeout)
         self.upload_timeout = _validate_positive_float("upload_timeout", upload_timeout)
         self.upload_chunk_size = _validate_upload_chunk_size("upload_chunk_size", upload_chunk_size)
-        self.upload_direct_ip = _parse_direct_ip(upload_direct_ip)
+        self.connect_addresses = _parse_connect_addresses(connect_addresses)
+        if http_client is not None and self.connect_addresses:
+            raise ConfigError("connect_addresses cannot be combined with http_client")
         self._owns_client = http_client is None
-        self.http = http_client or httpx.Client(timeout=timeout)
+        if http_client is None:
+            transport = ConnectOverrideTransport(self.server_url, self.connect_addresses) if self.connect_addresses else None
+            http_client = httpx.Client(timeout=timeout, transport=transport)
+        self.http = http_client
 
     @classmethod
     def from_env(cls) -> SeafileVaultClient:
@@ -575,7 +576,7 @@ class SeafileVaultClient:
             timeout=cfg.request_timeout,
             upload_timeout=cfg.upload_timeout,
             upload_chunk_size=cfg.upload_chunk_size,
-            upload_direct_ip=cfg.upload_direct_ip,
+            connect_addresses=cfg.connect_addresses,
         )
 
     def close(self) -> None:
@@ -1705,7 +1706,6 @@ class SeafileVaultClient:
         name: str,
         size: int,
         overwrite: bool,
-        direct_ip: str | None,
         upload_mode: str = "single",
         chunk_size: int | None = None,
         chunks_sent: int | None = None,
@@ -1719,7 +1719,6 @@ class SeafileVaultClient:
             "remote_name": name,
             "size": size,
             "overwrite": overwrite,
-            "direct_origin": direct_ip is not None,
             "upload_mode": upload_mode,
         }
         if upload_mode == "chunked":
@@ -1824,7 +1823,6 @@ class SeafileVaultClient:
         remote_path: str,
         *,
         overwrite: bool = False,
-        direct_ip: str | None = None,
         upload_mode: Literal["auto", "single", "chunked"] = "auto",
         chunk_size: int | None = None,
         resume: bool = True,
@@ -1836,13 +1834,9 @@ class SeafileVaultClient:
         local = self._open_local_upload_file(local_path)
         try:
             parent, name = self._split_file_path(remote_path)
-            direct_ip = _parse_direct_ip(direct_ip) or self.upload_direct_ip
-            if direct_ip is not None and upload_mode == "chunked":
-                raise ConfigError("--chunked cannot be combined with direct-origin upload")
             selected_mode = (
                 "chunked"
-                if local.size > 0
-                and (upload_mode == "chunked" or (upload_mode == "auto" and direct_ip is None and local.size > effective_chunk_size))
+                if local.size > 0 and (upload_mode == "chunked" or (upload_mode == "auto" and local.size > effective_chunk_size))
                 else "single"
             )
             upload_link = self._validate_upload_url(self._get_upload_link(parent, overwrite=overwrite))
@@ -1865,15 +1859,6 @@ class SeafileVaultClient:
                 chunks_sent = chunked_result["chunks_sent"]
                 resumed_from = chunked_result["resumed_from"]
                 resume_supported = chunked_result["resume_supported"]
-            elif direct_ip is not None:
-                self._upload_file_path_direct(
-                    local,
-                    parent=parent,
-                    name=name,
-                    overwrite=overwrite,
-                    upload_link=upload_link,
-                    direct_ip=direct_ip,
-                )
             else:
                 final_result = self._upload_file_path_httpx(local, parent=parent, name=name, overwrite=overwrite, upload_link=upload_link)
             return self._upload_result(
@@ -1882,7 +1867,6 @@ class SeafileVaultClient:
                 name=name,
                 size=local.size,
                 overwrite=overwrite,
-                direct_ip=direct_ip,
                 upload_mode=selected_mode,
                 chunk_size=effective_chunk_size if selected_mode == "chunked" else None,
                 chunks_sent=chunks_sent,
@@ -2036,70 +2020,6 @@ class SeafileVaultClient:
             "resume_supported": resume_supported,
             "final_result": final_result,
         }
-
-    def _upload_file_path_direct(
-        self,
-        local: LocalUpload,
-        *,
-        parent: str,
-        name: str,
-        overwrite: bool,
-        upload_link: str,
-        direct_ip: str,
-    ) -> None:
-        direct_ip = _parse_direct_ip(direct_ip)
-        if direct_ip is None:
-            raise ConfigError("direct_ip must be a valid IP address")
-        parsed = urlparse(upload_link)
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        fd_path = f"/proc/self/fd/{local.fd}"
-        if not Path(fd_path).exists():
-            raise LocalFileError("direct upload requires /proc/self/fd for descriptor-safe curl input")
-        config = "\n".join(
-            [
-                "silent",
-                "show-error",
-                "connect-timeout = " + _curl_config_quote(str(min(self.upload_timeout, DEFAULT_REQUEST_TIMEOUT))),
-                "max-time = " + _curl_config_quote(_format_curl_number(self.upload_timeout)),
-                "request = " + _curl_config_quote("POST"),
-                "url = " + _curl_config_quote(upload_link),
-                "resolve = " + _curl_config_quote(f"{_curl_resolve_part(parsed.hostname or '')}:{port}:{_curl_resolve_part(direct_ip)}"),
-                "form = " + _curl_config_quote(f"parent_dir={parent}"),
-                "form = " + _curl_config_quote(f"replace={'1' if overwrite else '0'}"),
-                "form = " + _curl_config_quote(f"file=@{fd_path};filename={_curl_form_filename_quote(name)}"),
-                "write-out = " + _curl_config_quote("\\n%{http_code}"),
-            ]
-        )
-        try:
-            completed = subprocess.run(
-                ["curl", "--config", "-"],
-                input=config,
-                text=True,
-                capture_output=True,
-                check=False,
-                pass_fds=(local.fd,),
-                timeout=self.upload_timeout + 5,
-            )
-        except subprocess.TimeoutExpired:
-            raise SeafileVaultError("direct upload timed out") from None
-        except OSError as exc:
-            raise SeafileVaultError(f"direct upload failed to start curl: {exc.strerror or exc}") from None
-
-        stdout = self._redact(completed.stdout or "", upload_link)
-        stderr = self._redact(completed.stderr or "", upload_link)
-        if completed.returncode != 0:
-            detail = stderr[:1000] or stdout[:1000] or "curl failed"
-            raise SeafileVaultError(f"direct upload failed (curl exit {completed.returncode}): {detail}")
-        stdout_raw = completed.stdout or ""
-        if "\n" not in stdout_raw:
-            raise SeafileVaultError("direct upload failed: curl did not return an HTTP status")
-        body, status_text = stdout_raw.rsplit("\n", 1)
-        if not status_text.isdigit():
-            raise SeafileVaultError("direct upload failed: curl did not return an HTTP status")
-        status = int(status_text)
-        if status < 200 or status >= 300:
-            safe_body = self._redact(body[:1000], upload_link)
-            raise SeafileVaultError(f"Seafile upload HTTP {status}: {safe_body}")
 
     def write_text_file(self, path: str, text: str, *, overwrite: bool = False, encoding: str = "utf-8") -> Any:
         return self.upload_file_bytes(path, text.encode(encoding), overwrite=overwrite)

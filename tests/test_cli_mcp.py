@@ -131,21 +131,17 @@ def test_cli_upload_parser_defaults_to_no_overwrite():
     assert args.local_file == "local.txt"
     assert args.remote_path == "/folder/remote.txt"
     assert args.overwrite is False
-    assert args.direct_ip is None
     assert args.chunked is False
     assert args.single_request is False
     assert args.chunk_size is None
     assert args.no_resume is False
 
 
-def test_cli_upload_parser_accepts_overwrite_direct_ip_and_chunk_options():
+def test_cli_upload_parser_accepts_overwrite_and_chunk_options():
     from seafile_vault_cli.cli import build_parser
 
-    args = build_parser().parse_args(
-        ["upload", "local.txt", "/folder/remote.txt", "--overwrite", "--direct-ip", "203.0.113.10", "--chunk-size", "123", "--no-resume"]
-    )
+    args = build_parser().parse_args(["upload", "local.txt", "/folder/remote.txt", "--overwrite", "--chunk-size", "123", "--no-resume"])
     assert args.overwrite is True
-    assert args.direct_ip == "203.0.113.10"
     assert args.chunk_size == 123
     assert args.no_resume is True
 
@@ -203,12 +199,11 @@ def test_cli_json_success_envelope(monkeypatch, capsys):
         def __exit__(self, *_):
             return None
 
-        def upload_file_path(self, local_file, remote_path, *, overwrite, direct_ip, upload_mode, chunk_size, resume):
-            assert (local_file, remote_path, overwrite, direct_ip, upload_mode, chunk_size, resume) == (
+        def upload_file_path(self, local_file, remote_path, *, overwrite, upload_mode, chunk_size, resume):
+            assert (local_file, remote_path, overwrite, upload_mode, chunk_size, resume) == (
                 "local.txt",
                 "/folder/remote.txt",
                 False,
-                None,
                 "auto",
                 None,
                 True,
@@ -661,7 +656,7 @@ def test_cli_upload_json_passes_chunked_flags(monkeypatch, capsys):
         def __exit__(self, *_):
             return None
 
-        def upload_file_path(self, local_file, remote_path, *, overwrite, direct_ip, upload_mode, chunk_size, resume):
+        def upload_file_path(self, local_file, remote_path, *, overwrite, upload_mode, chunk_size, resume):
             assert upload_mode == "chunked"
             assert chunk_size == 123
             assert resume is False
@@ -672,29 +667,6 @@ def test_cli_upload_json_passes_chunked_flags(monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["data"]["upload_mode"] == "chunked"
     assert payload["data"]["chunk_size"] == 123
-
-
-def test_cli_upload_chunked_direct_rejection_is_configuration_json(monkeypatch, capsys):
-    from seafile_vault_cli import cli
-    from seafile_vault_cli.client import ConfigError
-
-    class FakeClient:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return None
-
-        def upload_file_path(self, *args, **kwargs):
-            raise ConfigError("--chunked cannot be combined with direct-origin upload")
-
-    monkeypatch.setattr(cli.SeafileVaultClient, "from_env", lambda: FakeClient())
-    assert cli.main(["upload", "local.txt", "/folder/remote.txt", "--chunked", "--direct-ip", "203.0.113.10"]) == 3
-    payload = json.loads(capsys.readouterr().err)
-    assert payload == {
-        "error": {"code": "configuration", "message": "--chunked cannot be combined with direct-origin upload"},
-        "ok": False,
-    }
 
 
 def test_cli_json_permission_error_envelope(monkeypatch, capsys):
