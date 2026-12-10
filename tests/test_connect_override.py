@@ -209,10 +209,23 @@ class RecordingHandler(http.server.BaseHTTPRequestHandler):
             body, kind = b"file-bytes", "application/octet-stream"
         elif self.path.startswith("/api/v2.1/via-repo-token/download-link/"):
             body, kind = json.dumps(f"http://seafile.invalid:{self.server.server_port}/files/one").encode(), "application/json"
+        elif self.path.startswith("/api/v2.1/via-repo-token/upload-link/"):
+            body, kind = json.dumps(f"http://seafile.invalid:{self.server.server_port}/upload-api/one").encode(), "application/json"
         else:
             body, kind = json.dumps({"repo_name": "Docs"}).encode(), "application/json"
         self.send_response(200)
         self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        payload = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.seen.append({"host": self.headers["Host"], "path": self.path, "method": "POST"})
+        self.server.posts.append(payload)
+        body = json.dumps([{"name": "up.bin", "size": len(payload)}]).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -232,6 +245,7 @@ class QuietServer(http.server.ThreadingHTTPServer):
 def serve(tls_context=None):
     server = QuietServer(("127.0.0.1", 0), RecordingHandler)
     server.seen = []
+    server.posts = []
     server.sni = []
     if tls_context is not None:
         tls_context.sni_callback = lambda sock, name, ctx: server.sni.append(name)
@@ -263,6 +277,21 @@ def test_client_download_link_on_the_same_host_uses_the_override(tmp_path):
         assert result["size"] == 10
         assert (tmp_path / "a.bin").read_bytes() == b"file-bytes"
         assert [seen["path"].split("?")[0] for seen in server.seen] == ["/api/v2.1/via-repo-token/download-link/", "/files/one"]
+
+
+def test_client_upload_link_on_the_same_host_streams_the_body_through_the_override(tmp_path):
+    from seafile_vault_cli.client import PermissionMode
+
+    source = tmp_path / "up.bin"
+    source.write_bytes(b"u" * 4096)
+    with serve() as server:
+        base = f"http://seafile.invalid:{server.server_port}"
+        with SeafileVaultClient(base, "repo-token", permission_mode=PermissionMode.READ_WRITE, connect_addresses=["127.0.0.1"]) as client:
+            result = client.upload_file_path(source, "/up.bin", upload_mode="single")
+        assert result["upload_mode"] == "single"
+        assert len(server.posts) == 1
+        assert b"u" * 4096 in server.posts[0]
+        assert server.seen[-1]["host"] == f"seafile.invalid:{server.server_port}"
 
 
 def test_from_env_reads_connect_addresses(monkeypatch):
