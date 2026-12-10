@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0
+
 - Added `SEAFILE_CONNECT_ADDRESSES` (also accepted in library profiles): one or more IP addresses to connect to instead of resolving the server hostname, for every request to that host including download and upload links. TLS server name and certificate checks still use the real hostname. An address that does not answer within three seconds is skipped for the run and the public route is used; the global `-v`/`--verbose` flag prints a note about it to stderr.
 - Renamed `SEAFILE_UPLOAD_DIRECT_IP` to `SEAFILE_CONNECT_ADDRESSES` and generalised it from curl-based single-request uploads to all requests. Removed the old variable, `upload --direct-ip`, the curl upload path and the `direct_origin` field of the upload result. Uploads larger than the chunk size now use the chunked route even when connect addresses are set.
 
