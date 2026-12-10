@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.1
+
+- Fixed `-v` repeating the public-route note on every request after a connect address failed; it now prints once per failure.
+
 ## 0.7.0
 
 - Added `SEAFILE_CONNECT_ADDRESSES` (also accepted in library profiles): one or more IP addresses to connect to instead of resolving the server hostname, for every request to that host including download and upload links. TLS server name and certificate checks still use the real hostname. An address that does not answer within three seconds is skipped for the run and the public route is used; the global `-v`/`--verbose` flag prints a note about it to stderr.
