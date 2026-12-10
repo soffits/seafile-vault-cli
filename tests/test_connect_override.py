@@ -118,6 +118,17 @@ def test_addresses_are_tried_in_order_before_the_public_route():
     assert inner.hosts() == [PRIVATE, "100.64.0.11", "100.64.0.12", "seafile.example.com"]
 
 
+def test_public_route_note_appears_once_per_failure(caplog):
+    inner = ScriptedTransport(unreachable={PRIVATE})
+    transport = ConnectOverrideTransport(SERVER, [PRIVATE], inner=inner)
+    with caplog.at_level(logging.DEBUG, logger="seafile_vault_cli.connect"):
+        _send(transport)
+        count = len(caplog.records)
+        _send(transport)
+    assert count == 2
+    assert len(caplog.records) == 2
+
+
 def test_unreachable_address_is_skipped_for_the_rest_of_the_run_then_retried():
     now = [100.0]
     inner = ScriptedTransport(unreachable={PRIVATE})

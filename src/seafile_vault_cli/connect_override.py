@@ -66,15 +66,18 @@ class ConnectOverrideTransport(httpx.BaseTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         if self._targets_server(request.url):
+            failed = False
             for address in self._usable_addresses():
                 try:
                     return self._inner.handle_request(self._via(request, address))
                 except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                     if _tls_failure(exc):
                         raise
+                    failed = True
                     self._failed_at[address] = self._clock()
                     LOGGER.debug("connect address %s for %s did not answer (%s: %s)", address, self._host, type(exc).__name__, exc)
-            LOGGER.debug("using the public route to %s", self._host)
+            if failed:
+                LOGGER.debug("using the public route to %s", self._host)
         return self._inner.handle_request(request)
 
     def close(self) -> None:
