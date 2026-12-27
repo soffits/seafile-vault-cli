@@ -1056,8 +1056,7 @@ def test_upload_file_path_chunked_resume_offset_seeks_descriptor(tmp_path):
     result = _chunked_client(handler, chunk_size=10).upload_file_path(local, "/folder/data.bin", upload_mode="chunked")
     assert result["resumed_from"] == 3
     assert uploaded_body["range"] == "bytes 3-5/6"
-    assert b"def" in uploaded_body["body"]
-    assert b"abc" not in uploaded_body["body"]
+    assert b"\r\n\r\ndef\r\n--" in uploaded_body["body"]
 
 
 def test_upload_file_path_chunked_intermediate_response_must_be_success(tmp_path):
