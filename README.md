@@ -123,13 +123,18 @@ File copies use the single-file operation and preserve the server's conflict-ren
 Uploads:
 
 ```bash
-SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./local.md /docs/local.md
+SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./local.md /docs/
+SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./local.md /docs/renamed.md
 SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./local.md /docs/local.md --overwrite
 SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./large.zip /exports/large.zip --chunked
 SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./large.zip /exports/large.zip --chunk-size 64MiB
 ```
 
-The upload path must include the target filename. Uploads open the local source once with symlink-safe flags, verify a regular file descriptor, check `SEAFILE_MAX_WRITE_SIZE`, and stream from that descriptor. Native chunked upload bounds each multipart request below `100000000` bytes and verifies final file size before reporting success.
+A destination that ends in `/`, or that is an existing folder, means "into this folder under the local file's name", as with `cp`; the folder must exist (`mkdir --parents`). Any other destination is the full target file path. If the target name is taken, the command fails with `remote_exists` before sending anything; `--overwrite` replaces a file and never a folder.
+
+After the last byte the CLI checks the name, content id and size the server stored. `upload_unconfirmed` means the last part was sent but the result could not be confirmed as the file you asked for: the message says what is on the server when it can be read, so look there before uploading again instead of retrying.
+
+Uploads open the local source once with symlink-safe flags, verify a regular file descriptor, check `SEAFILE_MAX_WRITE_SIZE`, and stream from that descriptor. Native chunked upload bounds each multipart request below `100000000` bytes.
 
 ## Locks
 

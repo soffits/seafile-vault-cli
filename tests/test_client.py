@@ -27,14 +27,26 @@ from seafile_vault_cli.client import (
 TEST_REPO_ID = "11111111-2222-3333-4444-555555555555"
 
 
-def _chunked_client(handler, *, chunk_size=4, max_write_size=200 * 1024 * 1024):
+def _in_empty_folder(handler, *, stored_size=None):
+    def respond(request: httpx.Request) -> httpx.Response:
+        route = request.url.path.removeprefix("/api/v2.1/via-repo-token/")
+        if route == "dir/":
+            return httpx.Response(200, json=[])
+        if route == "file/" and stored_size is not None:
+            return httpx.Response(200, json={"size": stored_size})
+        return handler(request)
+
+    return respond
+
+
+def _chunked_client(handler, *, chunk_size=4, max_write_size=200 * 1024 * 1024, stored_size=None):
     return SeafileVaultClient(
         "https://seafile.example.com",
         "super-secret-token",
         permission_mode=PermissionMode.READ_WRITE,
         max_write_size=max_write_size,
         upload_chunk_size=chunk_size,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        http_client=httpx.Client(transport=httpx.MockTransport(_in_empty_folder(handler, stored_size=stored_size))),
     )
 
 
@@ -763,7 +775,7 @@ def test_upload_text_default_non_overwrite_same_origin(httpx_mock_transport):
         "https://seafile.example.com",
         "super-secret-token",
         permission_mode=PermissionMode.READ_WRITE,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        http_client=httpx.Client(transport=httpx.MockTransport(_in_empty_folder(handler, stored_size=5))),
     )
     assert client.write_text_file("/folder/file.txt", "hello", overwrite=False) == [{"name": "file.txt"}]
     assert len(requests) == 2
@@ -782,7 +794,7 @@ def test_upload_text_treats_malformed_success_response_as_success():
         "https://seafile.example.com",
         "super-secret-token",
         permission_mode=PermissionMode.READ_WRITE,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        http_client=httpx.Client(transport=httpx.MockTransport(_in_empty_folder(handler, stored_size=5))),
     )
 
     assert client.write_text_file("/folder/file.txt", "hello", overwrite=False) == {"response_text": "{} invalid-json"}
@@ -803,7 +815,7 @@ def test_upload_file_bytes_uses_upload_timeout():
         "super-secret-token",
         permission_mode=PermissionMode.READ_WRITE,
         upload_timeout=44,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        http_client=httpx.Client(transport=httpx.MockTransport(_in_empty_folder(handler, stored_size=5))),
     )
     assert client.upload_file_bytes("/folder/file.txt", b"hello") == {"success": True}
     assert timeouts == [{"connect": 44, "read": 44, "write": 44, "pool": 44}]
@@ -836,7 +848,7 @@ def test_upload_file_path_default_non_overwrite(tmp_path):
         "https://seafile.example.com",
         "super-secret-token",
         permission_mode=PermissionMode.READ_WRITE,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        http_client=httpx.Client(transport=httpx.MockTransport(_in_empty_folder(handler, stored_size=5))),
     )
     result = client.upload_file_path(local, "/folder/remote.txt")
     assert result["overwrite"] is False
@@ -899,7 +911,7 @@ def test_upload_file_path_forced_single_above_threshold(tmp_path):
         request.read()
         return httpx.Response(200, json={"success": True})
 
-    client = _chunked_client(handler, chunk_size=4)
+    client = _chunked_client(handler, chunk_size=4, stored_size=5)
     result = client.upload_file_path(local, "/folder/large.bin", upload_mode="single")
     assert result["upload_mode"] == "single"
     assert len(uploads) == 1
@@ -1234,7 +1246,7 @@ def test_upload_file_path_forced_chunked_empty_routes_single(tmp_path):
         request.read()
         return httpx.Response(200, json={"success": True})
 
-    result = _chunked_client(handler, chunk_size=1).upload_file_path(local, "/folder/empty.bin", upload_mode="chunked")
+    result = _chunked_client(handler, chunk_size=1, stored_size=0).upload_file_path(local, "/folder/empty.bin", upload_mode="chunked")
     assert result["upload_mode"] == "single"
     assert len(uploads) == 1
 
@@ -1547,7 +1559,7 @@ def test_empty_file_auto_uses_single_request(tmp_path):
         request.read()
         return httpx.Response(200, json={"success": True})
 
-    result = _chunked_client(handler, chunk_size=1).upload_file_path(local, "/folder/empty.bin")
+    result = _chunked_client(handler, chunk_size=1, stored_size=0).upload_file_path(local, "/folder/empty.bin")
     assert result["upload_mode"] == "single"
     assert len(uploads) == 1
 
@@ -1593,7 +1605,7 @@ def test_upload_file_path_overwrite_sets_replace(tmp_path):
         "https://seafile.example.com",
         "super-secret-token",
         permission_mode=PermissionMode.READ_WRITE,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        http_client=httpx.Client(transport=httpx.MockTransport(_in_empty_folder(handler, stored_size=5))),
     )
     assert client.upload_file_path(local, "/folder/remote.txt", overwrite=True)["overwrite"] is True
     assert len(requests) == 2
@@ -1649,7 +1661,7 @@ def test_upload_file_path_opens_once_and_reuses_descriptor(tmp_path, monkeypatch
         "https://seafile.example.com",
         "super-secret-token",
         permission_mode=PermissionMode.READ_WRITE,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        http_client=httpx.Client(transport=httpx.MockTransport(_in_empty_folder(handler, stored_size=8))),
     )
     client.upload_file_path(local, "/folder/stream.bin")
     assert opened["count"] == 1
@@ -1676,7 +1688,7 @@ def test_upload_link_must_match_configured_origin(tmp_path):
         "https://seafile.example.com",
         "super-secret-token",
         permission_mode=PermissionMode.READ_WRITE,
-        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        http_client=httpx.Client(transport=httpx.MockTransport(_in_empty_folder(handler, stored_size=None))),
     )
     with pytest.raises(LinkSecurityError):
         client.upload_file_path(local, "/folder/remote.txt")

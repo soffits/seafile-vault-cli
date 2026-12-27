@@ -7,10 +7,12 @@ from .client import (
     PathSecurityError,
     PermissionMode,
     PermissionModeError,
+    RemoteExistsError,
     RemoteNotFoundError,
     SeafileVaultClient,
     SeafileVaultError,
     SizeLimitError,
+    UploadUnconfirmedError,
 )
 
 __all__ = [
@@ -22,10 +24,12 @@ __all__ = [
     "PathSecurityError",
     "PermissionMode",
     "PermissionModeError",
+    "RemoteExistsError",
     "RemoteNotFoundError",
     "SeafileVaultClient",
     "SeafileVaultError",
     "SizeLimitError",
+    "UploadUnconfirmedError",
 ]
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"

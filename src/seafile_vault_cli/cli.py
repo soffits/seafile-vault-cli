@@ -19,10 +19,12 @@ from .client import (
     LockNotActiveError,
     PathSecurityError,
     PermissionModeError,
+    RemoteExistsError,
     RemoteNotFoundError,
     SeafileVaultClient,
     SeafileVaultError,
     SizeLimitError,
+    UploadUnconfirmedError,
     _parse_upload_chunk_size_text,
     validate_commit_id,
     validate_share_expire_days,
@@ -113,10 +115,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_delete = sub.add_parser("delete", help="Delete a file, or a directory with --recursive")
     p_delete.add_argument("path")
     p_delete.add_argument("--recursive", action="store_true", help="Required for directory deletion")
-    p_upload = sub.add_parser("upload", help="Upload a local file to an absolute vault file path")
+    p_upload = sub.add_parser("upload", help="Upload a local file to a vault file path or into a vault folder")
     p_upload.add_argument("local_file", metavar="LOCAL_FILE")
-    p_upload.add_argument("remote_path", metavar="REMOTE_PATH")
-    p_upload.add_argument("--overwrite", action="store_true", help="Replace an existing remote file")
+    p_upload.add_argument(
+        "remote_path",
+        metavar="REMOTE_PATH",
+        help="Absolute file path, or a folder (an existing one, or any path ending in '/') to upload into under the local file's name",
+    )
+    p_upload.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace an existing remote file; without it a taken name fails before anything is sent. Folders are never replaced",
+    )
     mode = p_upload.add_mutually_exclusive_group()
     mode.add_argument("--chunked", action="store_true", help="Force native Seafile multi-request chunked/resumable upload")
     mode.add_argument("--single-request", action="store_true", help="Force the existing single multipart upload request")
@@ -646,6 +656,12 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_SEAFILE
     except RemoteNotFoundError as exc:
         _dump_stderr(_error("remote_not_found", str(exc)))
+        return EXIT_SEAFILE
+    except RemoteExistsError as exc:
+        _dump_stderr(_error("remote_exists", str(exc)))
+        return EXIT_SEAFILE
+    except UploadUnconfirmedError as exc:
+        _dump_stderr(_error("upload_unconfirmed", str(exc)))
         return EXIT_SEAFILE
     except LockRegistryError as exc:
         _dump_stderr(_error("lockregistry", str(exc)))
