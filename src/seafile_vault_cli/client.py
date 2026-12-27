@@ -9,8 +9,9 @@ import re
 import secrets
 import stat
 import time
+import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -106,6 +107,14 @@ class LocalFileError(SeafileVaultError, ValueError):
 
 
 class RemoteNotFoundError(SeafileVaultError, FileNotFoundError):
+    pass
+
+
+class RemoteExistsError(SeafileVaultError, FileExistsError):
+    pass
+
+
+class UploadUnconfirmedError(SeafileVaultError):
     pass
 
 
@@ -234,6 +243,17 @@ class LocalUpload:
         os.close(self.fd)
 
 
+@dataclass(frozen=True)
+class UploadTarget:
+    parent: str
+    name: str
+    replaced_version: tuple[Any, Any] | None = None
+
+    @property
+    def path(self) -> str:
+        return _join_vault_path(self.parent, self.name)
+
+
 @dataclass
 class DownloadDestination:
     parent_fd: int
@@ -297,6 +317,19 @@ class MultipartChunkStream(httpx.SyncByteStream):
         if self.reader.bytes_read != self.chunk_length:
             raise SeafileVaultError("local file ended before chunk boundary")
         yield self.suffix
+
+
+def _join_vault_path(parent: str, name: str) -> str:
+    return f"{parent.rstrip('/')}/{name}"
+
+
+def _file_version(info: dict[str, Any]) -> tuple[Any, Any]:
+    return info.get("obj_id"), info.get("mtime")
+
+
+def _reported_upload(response: Any) -> dict[str, Any]:
+    entry = response[0] if isinstance(response, list) and response else response
+    return entry if isinstance(entry, dict) else {}
 
 
 def _parse_float_env(name: str, default: float) -> float:
@@ -1072,30 +1105,73 @@ class SeafileVaultClient:
         except ValueError:
             return {"response_text": self._redact(response.text[:1000], *secrets_to_redact)}
 
-    def _verify_remote_file_size(self, path: str, expected_size: int, *, allow_missing: bool = False) -> dict[str, Any] | None:
-        info = self._get_remote_file_info(path)
-        if info is None:
-            if allow_missing:
-                return None
-            raise SeafileVaultError("remote file was not visible after final chunk")
-        if info["size"] != expected_size:
-            raise SeafileVaultError("remote file size did not match local file size")
+    def _require_uploaded_size(self, info: dict[str, Any], target: UploadTarget, size: int) -> None:
+        if info["size"] != size:
+            raise UploadUnconfirmedError(
+                f"remote file size did not match local file size: {target.path} has {info['size']} bytes on the server, "
+                f"the local file has {size}; check that file before uploading again"
+            )
+
+    def _get_uploaded_file_info(self, target: UploadTarget, upload_link: str) -> dict[str, Any] | None:
+        try:
+            return self._get_remote_file_info(target.path)
+        except SeafileVaultError as exc:
+            message = self._redact(str(exc), upload_link)
+            raise UploadUnconfirmedError(
+                f"could not check whether {target.path} was stored: {message}; check the folder before uploading again"
+            ) from None
+
+    def _find_committed_upload(self, target: UploadTarget, size: int, upload_link: str) -> dict[str, Any] | None:
+        info = self._get_uploaded_file_info(target, upload_link)
+        if info is None or _file_version(info) == target.replaced_version:
+            return None
+        self._require_uploaded_size(info, target, size)
         return info
 
-    def _verify_remote_file_size_with_retries(self, path: str, expected_size: int) -> dict[str, Any]:
-        last_missing = False
+    def _confirm_upload(self, target: UploadTarget, size: int, response: Any, upload_link: str) -> dict[str, Any]:
+        reported = _reported_upload(response)
+        stored_name = reported.get("name")
+        if isinstance(stored_name, str) and stored_name != target.name:
+            raise UploadUnconfirmedError(
+                f"the upload is complete, but the server stored it as {_join_vault_path(target.parent, stored_name)} "
+                f"instead of {target.path}; {self._describe_server_state(target)}; rename or delete that copy instead of uploading again"
+            )
+        reported_id = reported.get("id")
+        info = None
         for attempt in range(FINAL_VERIFY_ATTEMPTS):
-            info = self._get_remote_file_info(path)
-            if info is not None:
-                if info["size"] != expected_size:
-                    raise SeafileVaultError("remote file size did not match local file size")
+            if attempt:
+                time.sleep(0.05 * attempt)
+            info = self._get_uploaded_file_info(target, upload_link)
+            if info is not None and (reported_id is None or info.get("obj_id") in {None, reported_id}):
+                self._require_uploaded_size(info, target, size)
                 return info
-            last_missing = True
-            if attempt + 1 < FINAL_VERIFY_ATTEMPTS:
-                time.sleep(0.05 * (attempt + 1))
-        if last_missing:
-            raise SeafileVaultError("remote file was not visible after final chunk")
-        raise SeafileVaultError("remote file verification failed")
+        problem = "is not visible there" if info is None else "holds different content than this upload"
+        raise UploadUnconfirmedError(
+            f"the server accepted all {size} bytes, but {target.path} {problem}; "
+            f"{self._describe_server_state(target)}; check the folder before uploading again"
+        )
+
+    def _final_part_error(self, message: str, target: UploadTarget) -> UploadUnconfirmedError:
+        return UploadUnconfirmedError(f"{message}; {self._describe_server_state(target)}; check the folder before uploading again")
+
+    def _describe_server_state(self, target: UploadTarget) -> str:
+        stem, dot, extension = target.name.rpartition(".")
+        if not dot:
+            stem, extension = target.name, ""
+        same_or_renamed = re.compile(rf"{re.escape(stem)}(?: \(\d+\))?{re.escape(dot + extension)}")
+        try:
+            entries = self._directory_entries(self.list_directory(target.parent))
+        except (SeafileVaultError, httpx.HTTPError, ValueError):
+            return f"the server's listing of {target.parent} could not be read"
+        found = []
+        for entry in entries:
+            name = self._entry_name(entry)
+            if name is not None and same_or_renamed.fullmatch(name):
+                detail = "folder" if self._entry_type(entry) == "dir" else f"{entry.get('size')} bytes, modified {entry.get('mtime')}"
+                found.append(f"{name!r} ({detail})")
+        if not found:
+            return f"on the server, {target.parent} has no entry named {target.name!r} or a numbered copy of it"
+        return f"on the server, {target.parent} has {', '.join(found)}"
 
     def _get_uploaded_bytes(self, *, repo_id: str, parent: str, name: str, total: int) -> int | None:
         url = self._api_url(f"repos/{repo_id}/file-uploaded-bytes/")
@@ -1691,6 +1767,44 @@ class SeafileVaultClient:
             raise PathSecurityError("path name is required")
         return parent, name
 
+    def _resolve_upload_target(self, remote_path: str, *, local_name: str | None, size: int, overwrite: bool) -> UploadTarget:
+        path = self.validate_vault_path(unicodedata.normalize("NFC", remote_path) if isinstance(remote_path, str) else remote_path)
+        names_folder = remote_path.endswith("/")
+        entry = None
+        if path != "/":
+            parent, name = self._split_parent_name(path)
+            entry = self._find_exact_child(parent, name)
+            if entry is not None and self._entry_type(entry) == "dir":
+                names_folder = True
+            elif names_folder and entry is not None:
+                raise PathSecurityError(f"remote path ends with '/' but is a file: {path}; nothing was uploaded")
+            elif names_folder:
+                raise RemoteNotFoundError(f"remote folder not found: {path}; nothing was uploaded, create it first with mkdir --parents")
+        if names_folder:
+            if local_name is None:
+                raise PathSecurityError(f"remote path is a folder, a file path is required: {path}; nothing was uploaded")
+            parent, name = path, self._validate_name_segment(unicodedata.normalize("NFC", local_name))
+            entry = self._find_exact_child(parent, name)
+        target = UploadTarget(parent, name)
+        if entry is None:
+            return target
+        if self._entry_type(entry) == "dir":
+            raise RemoteExistsError(
+                f"a remote folder already has this name: {target.path}; nothing was uploaded, and --overwrite never replaces a folder"
+            )
+        if not overwrite:
+            comparison = "same size as" if entry.get("size") == size else f"{size} bytes in"
+            raise RemoteExistsError(
+                f"remote file already exists: {target.path} ({entry.get('size')} bytes, {comparison} the local file); "
+                "nothing was uploaded, pass --overwrite to replace it"
+            )
+        info = self._get_remote_file_info(target.path)
+        return replace(target, replaced_version=_file_version(info)) if info is not None else target
+
+    def _post_upload(self, upload_link: str, **kwargs: Any) -> httpx.Response:
+        url = httpx.URL(upload_link).copy_merge_params({"ret-json": "1"})
+        return self.http.post(url, timeout=self.upload_timeout, **kwargs)
+
     def _get_upload_link(self, parent_dir: str, *, overwrite: bool) -> str:
         params = self.backend.upload_link_params(parent_dir, overwrite=overwrite)
         data = self._request("GET", "upload-link/", params=params).json()
@@ -1701,9 +1815,7 @@ class SeafileVaultClient:
     def _upload_result(
         self,
         *,
-        remote_path: str,
-        parent: str,
-        name: str,
+        target: UploadTarget,
         size: int,
         overwrite: bool,
         upload_mode: str = "single",
@@ -1714,9 +1826,9 @@ class SeafileVaultClient:
         final_result: Any = None,
     ) -> dict[str, Any]:
         result = {
-            "remote_path": remote_path,
-            "remote_parent_dir": parent,
-            "remote_name": name,
+            "remote_path": target.path,
+            "remote_parent_dir": target.parent,
+            "remote_name": target.name,
             "size": size,
             "overwrite": overwrite,
             "upload_mode": upload_mode,
@@ -1776,15 +1888,24 @@ class SeafileVaultClient:
         self.require_read_write()
         if len(data) > self.max_write_size:
             raise SizeLimitError(f"file exceeds max write size ({self.max_write_size} bytes)")
-        parent, name = self._split_file_path(path)
-        upload_link = self._validate_upload_url(self._get_upload_link(parent, overwrite=overwrite))
-        form = {"parent_dir": parent, "replace": "1" if overwrite else "0"}
-        files = {"file": (name, data)}
+        target = self._resolve_upload_target(path, local_name=None, size=len(data), overwrite=overwrite)
+        upload_link = self._validate_upload_url(self._get_upload_link(target.parent, overwrite=overwrite))
+        form = {"parent_dir": target.parent, "replace": "1" if overwrite else "0"}
+        return self._upload_single_request(target, len(data), upload_link, data=form, files={"file": (target.name, data)})
+
+    def _upload_single_request(self, target: UploadTarget, size: int, upload_link: str, **request: Any) -> Any:
         try:
-            response = self.http.post(upload_link, data=form, files=files, timeout=self.upload_timeout)
-            return self._parse_upload_response(response, upload_link)
+            response = self._post_upload(upload_link, **request)
+            if response.status_code >= 500:
+                raise httpx.HTTPStatusError(f"Seafile upload HTTP {response.status_code}", request=response.request, response=response)
         except httpx.HTTPError as exc:
-            raise SeafileVaultError(self._redact(str(exc), upload_link)) from None
+            if self._find_committed_upload(target, size, upload_link) is not None:
+                return None
+            message = self._redact(str(exc), upload_link)
+            raise self._final_part_error(message, target) from None
+        result = self._parse_upload_response(response, upload_link)
+        self._confirm_upload(target, size, result, upload_link)
+        return result
 
     def _open_local_upload_file(self, local_path: str | os.PathLike[str]) -> LocalUpload:
         path = Path(local_path)
@@ -1833,13 +1954,13 @@ class SeafileVaultClient:
         effective_chunk_size = self.upload_chunk_size if chunk_size is None else _validate_upload_chunk_size("chunk_size", chunk_size)
         local = self._open_local_upload_file(local_path)
         try:
-            parent, name = self._split_file_path(remote_path)
+            target = self._resolve_upload_target(remote_path, local_name=Path(local_path).name, size=local.size, overwrite=overwrite)
             selected_mode = (
                 "chunked"
                 if local.size > 0 and (upload_mode == "chunked" or (upload_mode == "auto" and local.size > effective_chunk_size))
                 else "single"
             )
-            upload_link = self._validate_upload_url(self._get_upload_link(parent, overwrite=overwrite))
+            upload_link = self._validate_upload_url(self._get_upload_link(target.parent, overwrite=overwrite))
             final_result = None
             chunks_sent = None
             resumed_from = None
@@ -1847,24 +1968,20 @@ class SeafileVaultClient:
             if selected_mode == "chunked":
                 chunked_result = self._upload_file_path_chunked(
                     local,
-                    parent=parent,
-                    name=name,
+                    target=target,
                     overwrite=overwrite,
                     upload_link=upload_link,
                     chunk_size=effective_chunk_size,
                     resume=resume,
-                    remote_path=remote_path,
                 )
                 final_result = chunked_result["final_result"]
                 chunks_sent = chunked_result["chunks_sent"]
                 resumed_from = chunked_result["resumed_from"]
                 resume_supported = chunked_result["resume_supported"]
             else:
-                final_result = self._upload_file_path_httpx(local, parent=parent, name=name, overwrite=overwrite, upload_link=upload_link)
+                final_result = self._upload_file_path_httpx(local, target=target, overwrite=overwrite, upload_link=upload_link)
             return self._upload_result(
-                remote_path=remote_path,
-                parent=parent,
-                name=name,
+                target=target,
                 size=local.size,
                 overwrite=overwrite,
                 upload_mode=selected_mode,
@@ -1877,50 +1994,44 @@ class SeafileVaultClient:
         finally:
             local.close()
 
-    def _upload_file_path_httpx(self, local: LocalUpload, *, parent: str, name: str, overwrite: bool, upload_link: str) -> Any:
-        try:
-            os.lseek(local.fd, 0, os.SEEK_SET)
-            boundary = "seafile-vault-" + secrets.token_hex(16)
-            stream = MultipartChunkStream(
-                fd=local.fd,
-                chunk_length=local.size,
-                parent=parent,
-                name=name,
-                overwrite=overwrite,
-                boundary=boundary,
-            )
-            _require_multipart_body_under_cap(stream.content_length)
-            headers = {
-                "Content-Type": f"multipart/form-data; boundary={boundary}",
-                "Content-Length": str(stream.content_length),
-            }
-            response = self.http.post(upload_link, content=stream, headers=headers, timeout=self.upload_timeout)
-            return self._parse_upload_response(response, upload_link)
-        except httpx.HTTPError as exc:
-            raise SeafileVaultError(self._redact(str(exc), upload_link)) from None
+    def _upload_file_path_httpx(self, local: LocalUpload, *, target: UploadTarget, overwrite: bool, upload_link: str) -> Any:
+        os.lseek(local.fd, 0, os.SEEK_SET)
+        boundary = "seafile-vault-" + secrets.token_hex(16)
+        stream = MultipartChunkStream(
+            fd=local.fd,
+            chunk_length=local.size,
+            parent=target.parent,
+            name=target.name,
+            overwrite=overwrite,
+            boundary=boundary,
+        )
+        _require_multipart_body_under_cap(stream.content_length)
+        headers = {
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Length": str(stream.content_length),
+        }
+        return self._upload_single_request(target, local.size, upload_link, content=stream, headers=headers)
 
     def _upload_file_path_chunked(
         self,
         local: LocalUpload,
         *,
-        parent: str,
-        name: str,
+        target: UploadTarget,
         overwrite: bool,
         upload_link: str,
         chunk_size: int,
         resume: bool,
-        remote_path: str,
     ) -> dict[str, Any]:
         repo_id = self._repo_id()
         uploaded = 0
         resume_supported = False
         if resume:
-            uploaded_or_none = self._get_uploaded_bytes(repo_id=repo_id, parent=parent, name=name, total=local.size)
+            uploaded_or_none = self._get_uploaded_bytes(repo_id=repo_id, parent=target.parent, name=target.name, total=local.size)
             if uploaded_or_none is not None:
                 resume_supported = True
                 uploaded = uploaded_or_none
         if uploaded == local.size:
-            info = self._verify_remote_file_size(remote_path, local.size, allow_missing=True)
+            info = self._find_committed_upload(target, local.size, upload_link)
             if info is not None:
                 return {
                     "chunks_sent": 0,
@@ -1928,8 +2039,6 @@ class SeafileVaultClient:
                     "resume_supported": resume_supported,
                     "final_result": {"verified_remote_file": self._safe_final_result(info)},
                 }
-            if local.size == 0:
-                raise SeafileVaultError("resume reported complete empty upload but remote file was not visible")
             uploaded = ((local.size - 1) // chunk_size) * chunk_size
         os.lseek(local.fd, uploaded, os.SEEK_SET)
         offset = uploaded
@@ -1949,8 +2058,8 @@ class SeafileVaultClient:
                     stream = MultipartChunkStream(
                         fd=local.fd,
                         chunk_length=chunk_length,
-                        parent=parent,
-                        name=name,
+                        parent=target.parent,
+                        name=target.name,
                         overwrite=overwrite,
                         boundary=boundary,
                     )
@@ -1959,16 +2068,21 @@ class SeafileVaultClient:
                         "Content-Type": f"multipart/form-data; boundary={boundary}",
                         "Content-Length": str(stream.content_length),
                         "Content-Range": f"bytes {chunk_start}-{chunk_end}/{local.size}",
-                        "Content-Disposition": _content_disposition_filename(name),
+                        "Content-Disposition": _content_disposition_filename(target.name),
                     }
-                    response = self.http.post(upload_link, content=stream, headers=headers, timeout=self.upload_timeout)
+                    response = self._post_upload(upload_link, content=stream, headers=headers)
                     if 400 <= response.status_code < 500:
-                        self._parse_upload_response(response, upload_link)
+                        try:
+                            self._parse_upload_response(response, upload_link)
+                        except SeafileVaultError as rejected:
+                            if final:
+                                raise self._final_part_error(str(rejected), target) from None
+                            raise
                     if response.status_code >= 500:
                         raise httpx.HTTPStatusError("transient upload status", request=response.request, response=response)
                     parsed_result = self._parse_chunk_response(response, upload_link, final=final)
                     if final:
-                        info = self._verify_remote_file_size_with_retries(remote_path, local.size)
+                        info = self._confirm_upload(target, local.size, parsed_result, upload_link)
                         final_result = {"response": parsed_result, "verified_remote_file": self._safe_final_result(info)}
                     else:
                         final_result = parsed_result
@@ -1982,21 +2096,19 @@ class SeafileVaultClient:
                         raise SeafileVaultError(self._redact(msg, upload_link)) from None
                     last_exc = exc
                     if final:
-                        try:
-                            info = self._verify_remote_file_size(remote_path, local.size, allow_missing=True)
-                        except SeafileVaultError as verify_exc:
-                            raise SeafileVaultError(self._redact(str(verify_exc), upload_link)) from None
+                        info = self._find_committed_upload(target, local.size, upload_link)
                         if info is not None:
                             final_result = {"verified_remote_file": self._safe_final_result(info)}
                             chunks_sent += 1
                             offset = local.size
                             break
                     if resume_supported:
-                        committed = self._get_uploaded_bytes(repo_id=repo_id, parent=parent, name=name, total=local.size)
+                        committed = self._get_uploaded_bytes(repo_id=repo_id, parent=target.parent, name=target.name, total=local.size)
                         if committed is None:
                             raise SeafileVaultError("resume endpoint became unavailable during retry") from None
                         if committed < offset:
-                            raise SeafileVaultError("server reported uploadedBytes regression") from None
+                            message = "server reported uploadedBytes regression"
+                            raise (self._final_part_error(message, target) if final else SeafileVaultError(message)) from None
                         if committed > local.size:
                             raise SeafileVaultError("server reported uploadedBytes outside local file size") from None
                         if committed > chunk_start + chunk_length:
@@ -2007,8 +2119,11 @@ class SeafileVaultClient:
                             offset = committed
                             break
                     if attempt + 1 >= MAX_CHUNK_ATTEMPTS:
-                        raise SeafileVaultError(self._redact(str(exc), upload_link)) from None
-                    upload_link = self._validate_upload_url(self._get_upload_link(parent, overwrite=overwrite))
+                        message = self._redact(f"{exc} after {MAX_CHUNK_ATTEMPTS} attempts", upload_link)
+                        if final:
+                            raise self._final_part_error(f"{message}; the server may still be assembling the file", target) from None
+                        raise SeafileVaultError(message) from None
+                    upload_link = self._validate_upload_url(self._get_upload_link(target.parent, overwrite=overwrite))
                     time.sleep(0.05 * (attempt + 1))
             else:  # pragma: no cover
                 raise SeafileVaultError(str(last_exc) if last_exc else "chunk upload failed")

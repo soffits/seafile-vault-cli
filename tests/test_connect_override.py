@@ -211,6 +211,10 @@ class RecordingHandler(http.server.BaseHTTPRequestHandler):
             body, kind = json.dumps(f"http://seafile.invalid:{self.server.server_port}/files/one").encode(), "application/json"
         elif self.path.startswith("/api/v2.1/via-repo-token/upload-link/"):
             body, kind = json.dumps(f"http://seafile.invalid:{self.server.server_port}/upload-api/one").encode(), "application/json"
+        elif self.path.startswith("/api/v2.1/via-repo-token/dir/"):
+            body, kind = b"[]", "application/json"
+        elif self.path.startswith("/api/v2.1/via-repo-token/file/"):
+            body, kind = json.dumps({"size": 4096}).encode(), "application/json"
         else:
             body, kind = json.dumps({"repo_name": "Docs"}).encode(), "application/json"
         self.send_response(200)

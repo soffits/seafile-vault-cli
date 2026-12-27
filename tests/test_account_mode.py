@@ -114,6 +114,8 @@ def test_upload_writes_bytes_through_upload_link():
             return httpx.Response(200, json=f"{SERVER}/seafhttp/upload-api/tok")
         if "upload-api" in request.url.path:
             return httpx.Response(200, json=[{"name": "n.txt", "size": 2}])
+        if request.url.path.endswith("/dir/"):
+            return httpx.Response(200, json={"dirent_list": []})
         return httpx.Response(200, json={"size": 2})
 
     handler, requests = _recording(respond)

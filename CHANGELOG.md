@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.8.0
+
+- `upload` accepts a folder as the destination: a path ending in `/` or naming an existing folder uploads into it under the local file's name. Before, the folder's name was taken as the file name, and Seafile stored the upload beside the folder as `name (1)`.
+- `upload` fails with `remote_exists` before sending anything when the target name is taken and `--overwrite` is not given, instead of letting the server store a renamed copy. `--overwrite` no longer replaces a folder with a file.
+- Uploads, single-request ones included, are confirmed by the name, content id and size the server stored. A failed check is `upload_unconfirmed` and says what is on the server.
+- Fixed `--overwrite` reporting success when the server still had an old file of the same size after a lost answer.
+
 ## 0.7.1
 
 - Fixed `-v` repeating the public-route note on every request after a connect address failed; it now prints once per failure.

@@ -1,7 +1,7 @@
 ---
 name: seafile-vault-cli
 description: Use when operating one token-scoped Seafile library through Seafile Vault CLI or its optional read-only MCP server.
-version: 0.7.1
+version: 0.8.0
 author: Sakina
 license: AGPL-3.0-or-later
 metadata:
@@ -160,13 +160,18 @@ Before delete, overwrite, move, rename, or a potentially large directory copy, l
 ## Upload Workflow
 
 ```bash
-SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./local.md /docs/local.md
+SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./local.md /docs/
+SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./local.md /docs/renamed.md
 SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./local.md /docs/local.md --overwrite
 SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./large.zip /exports/large.zip --chunked
 SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./large.zip /exports/large.zip --chunk-size 64MiB
 ```
 
-The remote path must include the target filename. The CLI opens the local file once with symlink-safe flags, verifies a regular descriptor, checks size before network use, and streams from that descriptor. Native chunked upload is the preferred solution for large files and proxy body limits.
+A destination that ends in `/`, or that is an existing folder, means "into this folder under the local file's name", as with `cp`; the folder must exist (`mkdir --parents`). Any other destination is the full target file path. If the target name is taken, the command fails with `remote_exists` before sending anything; `--overwrite` replaces a file and never a folder.
+
+After the last byte the CLI checks the name, content id and size the server stored. `upload_unconfirmed` means the last part was sent but the result could not be confirmed as the file you asked for: the message says what is on the server when it can be read, so look there before uploading again instead of retrying.
+
+The CLI opens the local file once with symlink-safe flags, verifies a regular descriptor, checks size before network use, and streams from that descriptor. Native chunked upload is the preferred solution for large files and proxy body limits.
 
 ## History, Restore, Shares, And Thumbnails
 
