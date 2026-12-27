@@ -134,6 +134,8 @@ A destination that ends in `/`, or that is an existing folder, means "into this 
 
 After the last byte the CLI checks the name, content id and size the server stored. `upload_unconfirmed` means the last part was sent but the result could not be confirmed as the file you asked for: the message says what is on the server when it can be read, so look there before uploading again instead of retrying.
 
+An interrupted chunked upload resumes when the same command runs again and the server supports it, but only if the local file still starts with exactly the bytes already sent. A small record under `$XDG_STATE_HOME/seafile-vault/uploads/` (default `~/.local/state`) keeps a SHA-256 of them, without names or secrets. Otherwise the earlier parts are dropped and the upload starts at byte 0, as it always does with `--no-resume`. A file that changes while it is being uploaded is not stored.
+
 Uploads open the local source once with symlink-safe flags, verify a regular file descriptor, check `SEAFILE_MAX_WRITE_SIZE`, and stream from that descriptor. Native chunked upload bounds each multipart request below `100000000` bytes.
 
 ## Locks
@@ -239,7 +241,7 @@ Exit codes are stable: `0` success, `2` usage, `3` configuration or unsupported 
 
 ## Development
 
-Where things live: `client.py` has the Seafile protocol and the security checks, `backend.py` the two API dialects (repo token and account token), `cli.py` command dispatch and the JSON envelopes, `metadata.py` the metadata commands and bounded JSON stdin parsing, `mcp_server.py` the read-only MCP tools, and `lock_registry.py` local lock state (no secrets), all under `src/seafile_vault_cli/`. Tests never contact a live Seafile server or GitHub.
+Where things live: `client.py` has the Seafile protocol and the security checks, `backend.py` the two API dialects (repo token and account token), `cli.py` command dispatch and the JSON envelopes, `metadata.py` the metadata commands and bounded JSON stdin parsing, `mcp_server.py` the read-only MCP tools, and `lock_registry.py` local lock state and `upload_resume.py` the record of interrupted uploads (no secrets in either), all under `src/seafile_vault_cli/`. Tests never contact a live Seafile server or GitHub.
 
 ```bash
 uv sync --extra dev --extra mcp

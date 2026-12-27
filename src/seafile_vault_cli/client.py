@@ -10,7 +10,7 @@ import secrets
 import stat
 import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -22,6 +22,8 @@ import httpx
 from .backend import AccountTokenBackend, Backend, RepoTokenBackend
 from .connect_override import ConnectOverrideTransport
 from .lock_policy import validate_lock_expiry_seconds
+from .lock_registry import build_library_identity
+from .upload_resume import ResumeRecord, ResumeStore
 
 DEFAULT_MAX_READ_SIZE = 1024 * 1024
 DEFAULT_MAX_DOWNLOAD_SIZE = None
@@ -238,6 +240,20 @@ def _parse_chunk_size_env(name: str, default: int) -> int:
 class LocalUpload:
     fd: int
     size: int
+    mtime_ns: int
+
+    def require_unchanged(self) -> None:
+        current = os.fstat(self.fd)
+        if (current.st_size, current.st_mtime_ns) != (self.size, self.mtime_ns):
+            raise LocalFileError("local file changed during the upload; it was not stored, upload it again when it no longer changes")
+
+    def prefix_digest(self, length: int) -> Any:
+        digest = hashlib.sha256()
+        os.lseek(self.fd, 0, os.SEEK_SET)
+        reader = BoundedFileReader(self.fd, length)
+        while block := reader.read():
+            digest.update(block)
+        return digest
 
     def close(self) -> None:
         os.close(self.fd)
@@ -282,8 +298,28 @@ class BoundedFileReader:
         return data
 
 
+def _tag_field(boundary: str, tag: str | None) -> list[bytes]:
+    if tag is None:
+        return []
+    return [f"--{boundary}\r\n".encode("ascii"), _multipart_disposition("file_mtime"), b"\r\n\r\n", tag.encode("ascii"), b"\r\n"]
+
+
 class MultipartChunkStream(httpx.SyncByteStream):
-    def __init__(self, *, fd: int, chunk_length: int, parent: str, name: str, overwrite: bool, boundary: str) -> None:
+    def __init__(
+        self,
+        *,
+        fd: int,
+        chunk_length: int,
+        parent: str,
+        name: str,
+        overwrite: bool,
+        boundary: str,
+        before_end: Callable[[Any], None],
+        tag: str | None = None,
+        digest: Any = None,
+    ) -> None:
+        self.before_end = before_end
+        self.digest = hashlib.sha256() if digest is None else digest
         self.reader = BoundedFileReader(fd, chunk_length)
         self.chunk_length = chunk_length
         replace = "1" if overwrite else "0"
@@ -299,6 +335,7 @@ class MultipartChunkStream(httpx.SyncByteStream):
                 b"\r\n\r\n",
                 replace.encode("ascii"),
                 b"\r\n",
+                *_tag_field(boundary, tag),
                 f"--{boundary}\r\n".encode("ascii"),
                 _multipart_disposition("file", name),
                 b"\r\nContent-Type: application/octet-stream\r\n\r\n",
@@ -313,9 +350,11 @@ class MultipartChunkStream(httpx.SyncByteStream):
             chunk = self.reader.read()
             if not chunk:
                 break
+            self.digest.update(chunk)
             yield chunk
         if self.reader.bytes_read != self.chunk_length:
             raise SeafileVaultError("local file ended before chunk boundary")
+        self.before_end(self.digest)
         yield self.suffix
 
 
@@ -1151,6 +1190,13 @@ class SeafileVaultClient:
             f"{self._describe_server_state(target)}; check the folder before uploading again"
         )
 
+    def _stale_parts_error(self, target: UploadTarget) -> SeafileVaultError:
+        return SeafileVaultError(
+            f"the server still holds parts of an earlier upload to {target.path} that cannot be shown to match the local file, "
+            "and it did not drop them; nothing was stored; upload under another name and rename it, "
+            "or try again after the server expires them"
+        )
+
     def _final_part_error(self, message: str, target: UploadTarget) -> UploadUnconfirmedError:
         return UploadUnconfirmedError(f"{message}; {self._describe_server_state(target)}; check the folder before uploading again")
 
@@ -1173,13 +1219,13 @@ class SeafileVaultClient:
             return f"on the server, {target.parent} has no entry named {target.name!r} or a numbered copy of it"
         return f"on the server, {target.parent} has {', '.join(found)}"
 
-    def _get_uploaded_bytes(self, *, repo_id: str, parent: str, name: str, total: int) -> int | None:
+    def _get_uploaded_bytes(self, *, repo_id: str, target: UploadTarget, tag: str) -> int | None:
         url = self._api_url(f"repos/{repo_id}/file-uploaded-bytes/")
         try:
             response = self.http.get(
                 url,
                 headers=self._headers,
-                params={"parent_dir": parent, "file_name": name},
+                params={"parent_dir": target.parent, "file_name": target.name, "file_mtime": tag},
                 timeout=self.upload_timeout,
             )
         except httpx.HTTPError as exc:
@@ -1199,8 +1245,8 @@ class SeafileVaultClient:
         uploaded = data.get("uploadedBytes") if isinstance(data, dict) else None
         if not isinstance(uploaded, int) or isinstance(uploaded, bool):
             raise SeafileVaultError("resume response uploadedBytes was not an integer")
-        if uploaded < 0 or uploaded > total:
-            raise SeafileVaultError("resume response uploadedBytes was outside local file size")
+        if uploaded < 0:
+            raise SeafileVaultError("resume response uploadedBytes was negative")
         return uploaded
 
     def list_directory(
@@ -1936,7 +1982,7 @@ class SeafileVaultClient:
         if fst.st_size > self.max_write_size:
             os.close(fd)
             raise SizeLimitError(f"file exceeds max write size ({self.max_write_size} bytes)")
-        return LocalUpload(fd=fd, size=fst.st_size)
+        return LocalUpload(fd=fd, size=fst.st_size, mtime_ns=fst.st_mtime_ns)
 
     def upload_file_path(
         self,
@@ -2004,6 +2050,7 @@ class SeafileVaultClient:
             name=target.name,
             overwrite=overwrite,
             boundary=boundary,
+            before_end=lambda _digest: local.require_unchanged(),
         )
         _require_multipart_body_under_cap(stream.content_length)
         headers = {
@@ -2023,24 +2070,38 @@ class SeafileVaultClient:
         resume: bool,
     ) -> dict[str, Any]:
         repo_id = self._repo_id()
-        uploaded = 0
-        resume_supported = False
-        if resume:
-            uploaded_or_none = self._get_uploaded_bytes(repo_id=repo_id, parent=target.parent, name=target.name, total=local.size)
-            if uploaded_or_none is not None:
-                resume_supported = True
-                uploaded = uploaded_or_none
+        store = ResumeStore(build_library_identity(self.server_url, repo_id), target.path)
+        store.remove_expired()
+        record = (store.load() if resume else None) or ResumeRecord()
+        sent = hashlib.sha256()
+        reported = self._get_uploaded_bytes(repo_id=repo_id, target=target, tag=record.tag)
+        resume_supported = resume and reported is not None
+        uploaded = reported or 0
+        if uploaded:
+            known_digest = record.prefixes.get(uploaded)
+            if known_digest is not None and uploaded <= local.size:
+                sent = local.prefix_digest(uploaded)
+            if sent.hexdigest() != known_digest:
+                sent = hashlib.sha256()
+                record = ResumeRecord()
+                uploaded = self._get_uploaded_bytes(repo_id=repo_id, target=target, tag=record.tag) or 0
+                if uploaded:
+                    raise self._stale_parts_error(target)
+        record = ResumeRecord(record.tag, {uploaded: sent.hexdigest()} if uploaded else {})
         if uploaded == local.size:
             info = self._find_committed_upload(target, local.size, upload_link)
-            if info is not None:
-                return {
-                    "chunks_sent": 0,
-                    "resumed_from": uploaded,
-                    "resume_supported": resume_supported,
-                    "final_result": {"verified_remote_file": self._safe_final_result(info)},
-                }
-            uploaded = ((local.size - 1) // chunk_size) * chunk_size
-        os.lseek(local.fd, uploaded, os.SEEK_SET)
+            if info is None:
+                raise UploadUnconfirmedError(
+                    f"the server already has all {local.size} bytes from an earlier upload but has not stored {target.path} yet; "
+                    "it may still be assembling the file, so check the folder in a while; if it never appears, upload with --no-resume"
+                )
+            store.clear()
+            return {
+                "chunks_sent": 0,
+                "resumed_from": uploaded,
+                "resume_supported": resume_supported,
+                "final_result": {"verified_remote_file": self._safe_final_result(info)},
+            }
         offset = uploaded
         chunks_sent = 0
         final_result: Any = None
@@ -2048,6 +2109,12 @@ class SeafileVaultClient:
             chunk_start = offset
             chunk_length = min(chunk_size, local.size - chunk_start)
             chunk_end = chunk_start + chunk_length - 1
+
+            def before_end(digest: Any, end: int = chunk_start + chunk_length) -> None:
+                local.require_unchanged()
+                record.note_sent(end, digest.hexdigest())
+                store.save(record)
+
             final = chunk_start + chunk_length == local.size
             last_exc: Exception | None = None
             for attempt in range(MAX_CHUNK_ATTEMPTS):
@@ -2062,6 +2129,9 @@ class SeafileVaultClient:
                         name=target.name,
                         overwrite=overwrite,
                         boundary=boundary,
+                        before_end=before_end,
+                        tag=record.tag,
+                        digest=sent.copy(),
                     )
                     _require_multipart_body_under_cap(stream.content_length)
                     headers = {
@@ -2075,6 +2145,8 @@ class SeafileVaultClient:
                         try:
                             self._parse_upload_response(response, upload_link)
                         except SeafileVaultError as rejected:
+                            if chunk_start == 0 and "offset" in str(rejected).lower():
+                                raise self._stale_parts_error(target) from None
                             if final:
                                 raise self._final_part_error(str(rejected), target) from None
                             raise
@@ -2086,6 +2158,7 @@ class SeafileVaultClient:
                         final_result = {"response": parsed_result, "verified_remote_file": self._safe_final_result(info)}
                     else:
                         final_result = parsed_result
+                    sent = stream.digest
                     chunks_sent += 1
                     offset = chunk_start + chunk_length
                     break
@@ -2103,7 +2176,7 @@ class SeafileVaultClient:
                             offset = local.size
                             break
                     if resume_supported:
-                        committed = self._get_uploaded_bytes(repo_id=repo_id, parent=target.parent, name=target.name, total=local.size)
+                        committed = self._get_uploaded_bytes(repo_id=repo_id, target=target, tag=record.tag)
                         if committed is None:
                             raise SeafileVaultError("resume endpoint became unavailable during retry") from None
                         if committed < offset:
@@ -2117,6 +2190,7 @@ class SeafileVaultClient:
                             offset = chunk_start
                         elif committed > chunk_start:
                             offset = committed
+                            sent = local.prefix_digest(committed)
                             break
                     if attempt + 1 >= MAX_CHUNK_ATTEMPTS:
                         message = self._redact(f"{exc} after {MAX_CHUNK_ATTEMPTS} attempts", upload_link)
@@ -2129,6 +2203,7 @@ class SeafileVaultClient:
                 raise SeafileVaultError(str(last_exc) if last_exc else "chunk upload failed")
             if offset == chunk_start:
                 raise SeafileVaultError("chunk upload made no progress")
+        store.clear()
         return {
             "chunks_sent": chunks_sent,
             "resumed_from": uploaded,

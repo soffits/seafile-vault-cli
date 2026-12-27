@@ -1,7 +1,7 @@
 ---
 name: seafile-vault-cli
 description: Use when operating one token-scoped Seafile library through Seafile Vault CLI or its optional read-only MCP server.
-version: 0.8.0
+version: 0.8.1
 author: Sakina
 license: AGPL-3.0-or-later
 metadata:
@@ -170,6 +170,8 @@ SEAFILE_PERMISSION_MODE=read_write seafile-vault upload ./large.zip /exports/lar
 A destination that ends in `/`, or that is an existing folder, means "into this folder under the local file's name", as with `cp`; the folder must exist (`mkdir --parents`). Any other destination is the full target file path. If the target name is taken, the command fails with `remote_exists` before sending anything; `--overwrite` replaces a file and never a folder.
 
 After the last byte the CLI checks the name, content id and size the server stored. `upload_unconfirmed` means the last part was sent but the result could not be confirmed as the file you asked for: the message says what is on the server when it can be read, so look there before uploading again instead of retrying.
+
+An interrupted chunked upload resumes when the same command runs again and the server supports it, but only if the local file still starts with exactly the bytes already sent. A small record under `$XDG_STATE_HOME/seafile-vault/uploads/` (default `~/.local/state`) keeps a SHA-256 of them, without names or secrets. Otherwise the earlier parts are dropped and the upload starts at byte 0, as it always does with `--no-resume`. A file that changes while it is being uploaded is not stored.
 
 The CLI opens the local file once with symlink-safe flags, verifies a regular descriptor, checks size before network use, and streams from that descriptor. Native chunked upload is the preferred solution for large files and proxy body limits.
 
