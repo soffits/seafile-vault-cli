@@ -1,6 +1,7 @@
 import email
 import hashlib
 import json
+import os
 import re
 from urllib.parse import unquote
 
@@ -9,6 +10,8 @@ import pytest
 
 from seafile_vault_cli import cli
 from seafile_vault_cli.client import (
+    BoundedFileReader,
+    LocalFileError,
     PathSecurityError,
     PermissionMode,
     RemoteExistsError,
@@ -17,6 +20,8 @@ from seafile_vault_cli.client import (
     SeafileVaultError,
     UploadUnconfirmedError,
 )
+from seafile_vault_cli.lock_registry import build_library_identity, state_directory
+from seafile_vault_cli.upload_resume import ResumeRecord, ResumeStore
 
 SERVER = "https://seafile.example.com"
 REPO_ID = "11111111-2222-3333-4444-555555555555"
@@ -31,6 +36,11 @@ class FakeSeafile:
         for path, content in (files or {}).items():
             self.store(path, content)
         self.partial = {}
+        self.tags = {}
+        self.drops_other_tags = True
+        self.supports_probe = True
+        self.chunks = []
+        self.fail_from = None
         self.upload_requests = 0
         self.before_commit = lambda: None
         self.lose_final_responses = 0
@@ -82,7 +92,11 @@ class FakeSeafile:
         if route == "repo-info":
             return httpx.Response(200, json={"repo_id": REPO_ID})
         if route == "file-uploaded-bytes":
+            if not self.supports_probe:
+                return httpx.Response(403, json={"error_msg": "Permission denied."})
             key = (request.url.params["parent_dir"], request.url.params["file_name"])
+            if self.drops_other_tags and self.tags.get(key) != request.url.params["file_mtime"]:
+                self.partial.pop(key, None)
             return httpx.Response(200, json={"uploadedBytes": len(self.partial.get(key, b""))})
         raise AssertionError(request.url)
 
@@ -99,7 +113,16 @@ class FakeSeafile:
         if "content-range" in request.headers:
             name = unquote(request.headers["content-disposition"].split('"')[1])
             start, end, total = map(int, re.findall(r"\d+", request.headers["content-range"]))
-            content = self.partial.get((parent, name), b"")[:start] + content
+            if self.fail_from is not None and start >= self.fail_from:
+                raise httpx.ConnectError("network is down")
+            earlier = self.partial.get((parent, name), b"")
+            if start != len(earlier):
+                return httpx.Response(400, json={"error": "Upload offset is invalid.\n"})
+            self.chunks.append(start)
+            self.tags.setdefault((parent, name), None)
+            if start == 0:
+                self.tags[(parent, name)] = parts["file_mtime"].get_payload(decode=True).decode()
+            content = earlier + content
             if end + 1 < total:
                 self.partial[(parent, name)] = content
                 return httpx.Response(200, json={"success": True})
@@ -323,3 +346,124 @@ def test_cli_reports_upload_errors_with_their_own_codes(monkeypatch, capsys, con
     server.discard_commits = True
     assert cli.main(["upload", str(local), "/games/", "--overwrite"]) == cli.EXIT_SEAFILE
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "upload_unconfirmed"
+
+
+def _interrupt(connect, server, local, at=8):
+    server.fail_from = at
+    with pytest.raises(SeafileVaultError):
+        connect(server).upload_file_path(local, "/games/", upload_mode="chunked")
+    server.fail_from = None
+    server.chunks.clear()
+
+
+@pytest.fixture
+def server():
+    return FakeSeafile(folders=["/games"])
+
+
+def test_an_interrupted_upload_of_the_same_file_resumes(connect, server, local):
+    _interrupt(connect, server, local)
+    local.touch()
+    result = connect(server).upload_file_path(local, "/games/", upload_mode="chunked")
+    assert (result["resumed_from"], server.chunks) == (8, [8])
+    assert server.content("/games/game.bin") == b"new-content"
+
+
+@pytest.mark.parametrize("content", [b"NEW-content", b"new-cONTENT", b"short", b"entirely different and longer"])
+def test_a_changed_file_restarts_from_the_beginning(connect, server, local, content):
+    _interrupt(connect, server, local)
+    before = local.stat()
+    local.write_bytes(content)
+    os.utime(local, ns=(before.st_atime_ns, before.st_mtime_ns))
+    result = connect(server).upload_file_path(local, "/games/", upload_mode="chunked")
+    assert result["resumed_from"] == 0
+    assert server.chunks[0] == 0
+    assert server.content("/games/game.bin") == content
+
+
+def test_a_change_after_the_sent_part_still_resumes_with_the_new_rest(connect, server, local):
+    _interrupt(connect, server, local, at=4)
+    local.write_bytes(b"new-CONTENT-LONGER")
+    assert connect(server).upload_file_path(local, "/games/", upload_mode="chunked")["resumed_from"] == 4
+    assert server.content("/games/game.bin") == b"new-CONTENT-LONGER"
+
+
+@pytest.mark.parametrize("record", [None, "not json", "[]", '{"schema_version": 1}'])
+def test_parts_without_a_usable_record_are_not_resumed(connect, server, local, record):
+    _interrupt(connect, server, local)
+    [path] = (state_directory() / "uploads").iterdir()
+    if record is None:
+        path.unlink()
+    else:
+        path.write_text(record)
+    assert connect(server).upload_file_path(local, "/games/", upload_mode="chunked")["resumed_from"] == 0
+    assert server.content("/games/game.bin") == b"new-content"
+
+
+def test_a_second_interruption_after_a_restart_resumes_the_second_file(connect, server, local):
+    _interrupt(connect, server, local)
+    local.write_bytes(b"second-file")
+    _interrupt(connect, server, local, at=4)
+    assert connect(server).upload_file_path(local, "/games/", upload_mode="chunked")["resumed_from"] == 4
+    assert server.content("/games/game.bin") == b"second-file"
+
+
+def test_no_resume_drops_the_earlier_parts(connect, server, local):
+    _interrupt(connect, server, local)
+    result = connect(server).upload_file_path(local, "/games/", upload_mode="chunked", resume=False)
+    assert (result["resumed_from"], server.chunks[0]) == (0, 0)
+    assert server.content("/games/game.bin") == b"new-content"
+
+
+@pytest.mark.parametrize("supports_probe", [True, False])
+def test_unverifiable_parts_the_server_keeps_stop_the_upload(connect, server, local, supports_probe):
+    server.drops_other_tags = False
+    server.supports_probe = supports_probe
+    server.partial[("/games", "game.bin")] = b"else"
+    with pytest.raises(SeafileVaultError, match="cannot be shown to match the local file.*under another name"):
+        connect(server).upload_file_path(local, "/games/", upload_mode="chunked")
+    assert server.chunks == []
+    assert server.partial[("/games", "game.bin")] == b"else"
+
+
+@both_modes
+def test_a_file_that_changes_during_the_upload_is_not_stored(connect, server, local, mode, monkeypatch):
+    read = BoundedFileReader.read
+
+    def change_then_read(reader, size=-1):
+        local.write_bytes(b"NEW-CONTENT")
+        os.utime(local, ns=(1, 1))
+        return read(reader, size)
+
+    monkeypatch.setattr(BoundedFileReader, "read", change_then_read)
+    with pytest.raises(LocalFileError, match="changed during the upload"):
+        connect(server).upload_file_path(local, "/games/", upload_mode=mode)
+    assert "/games/game.bin" not in server.entries
+
+
+def test_the_record_is_private_and_removed_after_success(connect, server, local):
+    _interrupt(connect, server, local)
+    [path] = (state_directory() / "uploads").iterdir()
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert "game" not in path.name + path.read_text()
+    connect(server).upload_file_path(local, "/games/", upload_mode="chunked")
+    assert list(path.parent.iterdir()) == []
+
+
+def test_an_unwritable_state_directory_only_costs_the_resume(connect, server, local):
+    state_directory().parent.mkdir(exist_ok=True)
+    state_directory().write_text("in the way")
+    _interrupt(connect, server, local)
+    assert connect(server).upload_file_path(local, "/games/", upload_mode="chunked")["resumed_from"] == 0
+    assert server.content("/games/game.bin") == b"new-content"
+
+
+def test_parts_that_are_complete_but_not_stored_are_not_sent_again(connect, server, local):
+    _interrupt(connect, server, local)
+    server.partial[("/games", "game.bin")] = b"new-content"
+    ResumeStore(build_library_identity(SERVER, REPO_ID), "/games/game.bin").save(
+        ResumeRecord(server.tags[("/games", "game.bin")], {11: hashlib.sha256(b"new-content").hexdigest()})
+    )
+    with pytest.raises(UploadUnconfirmedError, match="already has all 11 bytes.*--no-resume"):
+        connect(server).upload_file_path(local, "/games/", upload_mode="chunked")
+    assert server.chunks == []

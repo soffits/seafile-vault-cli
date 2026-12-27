@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.8.1
+
+- Fixed chunked uploads resuming with a local file that changed after the interruption, which could join old and new parts into one file. An upload now resumes only if the local file still starts with exactly the bytes already sent; otherwise the earlier parts are dropped and it starts at byte 0. Parts sent by earlier versions are not resumed.
+- Fixed `--no-resume` failing with `Upload offset is invalid` while the server held earlier parts; it now drops them.
+- An upload stops without storing anything when the local file changes while it is being sent.
+
 ## 0.8.0
 
 - `upload` accepts a folder as the destination: a path ending in `/` or naming an existing folder uploads into it under the local file's name. Before, the folder's name was taken as the file name, and Seafile stored the upload beside the folder as `name (1)`.

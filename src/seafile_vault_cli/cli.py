@@ -136,7 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SIZE",
         help="Chunk size for chunked upload, e.g. 67108864, 64MiB, or 64 MB; max 90000000 bytes",
     )
-    p_upload.add_argument("--no-resume", action="store_true", help="Start chunked upload at byte 0 instead of querying uploadedBytes")
+    p_upload.add_argument("--no-resume", action="store_true", help="Drop the parts of an interrupted upload and start at byte 0")
     p_history = sub.add_parser("history", help="Show library or file history with an account token")
     history_sub = p_history.add_subparsers(dest="history_command", required=True, parser_class=JsonArgumentParser)
     p_history_library = history_sub.add_parser("library", help="Show library history")

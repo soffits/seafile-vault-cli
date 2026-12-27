@@ -4,6 +4,11 @@ import pytest
 from seafile_vault_cli.client import PermissionMode, SeafileVaultClient
 
 
+@pytest.fixture(autouse=True)
+def _private_state(monkeypatch, tmp_path_factory):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
+
+
 @pytest.fixture
 def httpx_mock_transport():
     def make(status_code=200, json_body=None, content=b"", headers=None, handler=None, permission_mode=PermissionMode.READ_WRITE):

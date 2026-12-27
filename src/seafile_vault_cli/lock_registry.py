@@ -68,10 +68,14 @@ class LockRecord:
         )
 
 
-def default_registry_path() -> Path:
+def state_directory() -> Path:
     state_home = os.environ.get("XDG_STATE_HOME")
     base = Path(state_home) if state_home else Path.home() / ".local" / "state"
-    return base / "seafile-vault" / "locks.json"
+    return base / "seafile-vault"
+
+
+def default_registry_path() -> Path:
+    return state_directory() / "locks.json"
 
 
 def normalize_origin(server_url: str) -> str:

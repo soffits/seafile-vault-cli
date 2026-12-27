@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import stat
@@ -23,6 +24,8 @@ from seafile_vault_cli.client import (
     SeafileVaultError,
     SizeLimitError,
 )
+from seafile_vault_cli.lock_registry import build_library_identity
+from seafile_vault_cli.upload_resume import ResumeRecord, ResumeStore
 
 TEST_REPO_ID = "11111111-2222-3333-4444-555555555555"
 
@@ -37,6 +40,11 @@ def _in_empty_folder(handler, *, stored_size=None):
         return handler(request)
 
     return respond
+
+
+def _sent_earlier(prefix, path="/folder/data.bin"):
+    record = ResumeRecord(prefixes={len(prefix): hashlib.sha256(prefix).hexdigest()})
+    ResumeStore(build_library_identity("https://seafile.example.com", TEST_REPO_ID), path).save(record)
 
 
 def _chunked_client(handler, *, chunk_size=4, max_write_size=200 * 1024 * 1024, stored_size=None):
@@ -985,14 +993,14 @@ def test_upload_file_path_nested_success_json_redacts_tokens_from_result_and_cli
 def test_upload_file_path_forced_chunked_small_and_no_resume(tmp_path):
     local = tmp_path / "small.bin"
     local.write_bytes(b"abc")
-    paths = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        paths.append(request.url.path)
         if request.url.path == "/api/v2.1/via-repo-token/upload-link/":
             return httpx.Response(200, json="https://seafile.example.com/upload-api/token")
         if request.url.path == "/api/v2.1/via-repo-token/repo-info/":
             return httpx.Response(200, json={"repo_id": TEST_REPO_ID})
+        if request.url.path == f"/api/v2.1/repos/{TEST_REPO_ID}/file-uploaded-bytes/":
+            return httpx.Response(200, json={"uploadedBytes": 0})
         if request.url.path == "/api/v2.1/via-repo-token/file/":
             return httpx.Response(200, json={"name": "small.bin", "size": 3})
         request.read()
@@ -1003,7 +1011,6 @@ def test_upload_file_path_forced_chunked_small_and_no_resume(tmp_path):
     assert result["upload_mode"] == "chunked"
     assert result["resumed_from"] == 0
     assert result["resume_supported"] is False
-    assert "/api/v2.1/repos/" not in "\n".join(paths)
 
 
 def test_upload_file_path_chunked_unsupported_resume_falls_back_to_zero(tmp_path):
@@ -1030,6 +1037,7 @@ def test_upload_file_path_chunked_unsupported_resume_falls_back_to_zero(tmp_path
 def test_upload_file_path_chunked_resume_offset_seeks_descriptor(tmp_path):
     local = tmp_path / "data.bin"
     local.write_bytes(b"abcdef")
+    _sent_earlier(b"abc")
     uploaded_body = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1050,21 +1058,6 @@ def test_upload_file_path_chunked_resume_offset_seeks_descriptor(tmp_path):
     assert uploaded_body["range"] == "bytes 3-5/6"
     assert b"def" in uploaded_body["body"]
     assert b"abc" not in uploaded_body["body"]
-
-
-def test_upload_file_path_chunked_resume_offset_out_of_range(tmp_path):
-    local = tmp_path / "data.bin"
-    local.write_bytes(b"abc")
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v2.1/via-repo-token/upload-link/":
-            return httpx.Response(200, json="https://seafile.example.com/upload-api/token")
-        if request.url.path == "/api/v2.1/via-repo-token/repo-info/":
-            return httpx.Response(200, json={"repo_id": TEST_REPO_ID})
-        return httpx.Response(200, json={"uploadedBytes": 4})
-
-    with pytest.raises(Exception, match="outside local file size"):
-        _chunked_client(handler).upload_file_path(local, "/folder/data.bin", upload_mode="chunked")
 
 
 def test_upload_file_path_chunked_intermediate_response_must_be_success(tmp_path):
@@ -1140,6 +1133,7 @@ def test_upload_file_path_chunked_does_not_retry_4xx(tmp_path, monkeypatch):
 def test_upload_file_path_chunked_detects_retry_offset_regression(tmp_path, monkeypatch):
     local = tmp_path / "data.bin"
     local.write_bytes(b"abcdef")
+    _sent_earlier(b"abc")
     resume_values = iter([3, 2])
     monkeypatch.setattr("seafile_vault_cli.client.time.sleep", lambda _seconds: None)
 
@@ -1254,6 +1248,7 @@ def test_upload_file_path_forced_chunked_empty_routes_single(tmp_path):
 def test_upload_file_path_chunked_resume_complete_verifies_remote_size(tmp_path):
     local = tmp_path / "data.bin"
     local.write_bytes(b"abcdef")
+    _sent_earlier(b"abcdef")
     uploads = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1273,38 +1268,10 @@ def test_upload_file_path_chunked_resume_complete_verifies_remote_size(tmp_path)
     assert uploads == []
 
 
-def test_upload_file_path_chunked_resume_complete_missing_resends_final_chunk(tmp_path):
-    local = tmp_path / "data.bin"
-    local.write_bytes(b"uvwxyz")
-    uploads = []
-    file_checks = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal file_checks
-        if request.url.path == "/api/v2.1/via-repo-token/upload-link/":
-            return httpx.Response(200, json="https://seafile.example.com/upload-api/token")
-        if request.url.path == "/api/v2.1/via-repo-token/repo-info/":
-            return httpx.Response(200, json={"repo_id": TEST_REPO_ID})
-        if request.url.path == f"/api/v2.1/repos/{TEST_REPO_ID}/file-uploaded-bytes/":
-            return httpx.Response(200, json={"uploadedBytes": 6})
-        if request.url.path == "/api/v2.1/via-repo-token/file/":
-            file_checks += 1
-            if file_checks == 1:
-                return httpx.Response(404, json={"detail": "missing"})
-            return httpx.Response(200, json={"name": "data.bin", "size": 6})
-        uploads.append((request.headers["Content-Range"], request.read()))
-        return httpx.Response(200, json={"success": True})
-
-    result = _chunked_client(handler, chunk_size=3).upload_file_path(local, "/folder/data.bin", upload_mode="chunked")
-    assert result["chunks_sent"] == 1
-    assert uploads[0][0] == "bytes 3-5/6"
-    assert b"xyz" in uploads[0][1]
-    assert b"uvw" not in uploads[0][1]
-
-
 def test_upload_file_path_chunked_resume_complete_wrong_size_fails_closed(tmp_path):
     local = tmp_path / "data.bin"
     local.write_bytes(b"abcdef")
+    _sent_earlier(b"abcdef")
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/v2.1/via-repo-token/upload-link/":
@@ -1324,6 +1291,7 @@ def test_upload_file_path_chunked_resume_complete_wrong_size_fails_closed(tmp_pa
 def test_upload_file_path_chunked_lost_final_response_committed_no_duplicate(tmp_path, monkeypatch):
     local = tmp_path / "data.bin"
     local.write_bytes(b"abcdef")
+    _sent_earlier(b"abc")
     upload_attempts = 0
     monkeypatch.setattr("seafile_vault_cli.client.time.sleep", lambda _seconds: None)
 
@@ -1406,6 +1374,7 @@ def test_upload_file_path_chunked_final_intermediate_attempt_offset_advanced_is_
 def test_upload_file_path_chunked_full_temp_not_finalized_retries_final_chunk(tmp_path, monkeypatch):
     local = tmp_path / "data.bin"
     local.write_bytes(b"abcdef")
+    _sent_earlier(b"abc")
     upload_attempts = 0
     file_checks = 0
     monkeypatch.setattr("seafile_vault_cli.client.time.sleep", lambda _seconds: None)

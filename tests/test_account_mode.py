@@ -12,6 +12,7 @@ from seafile_vault_cli.client import (
     RemoteNotFoundError,
     SeafileVaultClient,
     SeafileVaultError,
+    UploadTarget,
 )
 
 REPO_ID = "11111111-2222-3333-4444-555555555555"
@@ -205,7 +206,7 @@ def test_errors_redact_the_account_token():
 
 def test_resume_probe_uses_account_token():
     handler, requests = _recording(lambda r: httpx.Response(200, json={"uploadedBytes": 4}))
-    uploaded = _client(handler)._get_uploaded_bytes(repo_id=REPO_ID, parent="/", name="f", total=10)
+    uploaded = _client(handler)._get_uploaded_bytes(repo_id=REPO_ID, target=UploadTarget("/", "f"), tag="2026-01-01T00:00:00+00:00")
     assert uploaded == 4
     assert requests[0].headers["Authorization"] == f"Token {ACCOUNT_TOKEN}"
 
